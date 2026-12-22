@@ -41,7 +41,9 @@ replacement.
 | **Know what happened** | For each article you see whether the cart was emptied, whether the seller disappeared or only this article was sold, and whether the price changed. |
 | **Estimated PSA value (Pokémon)** | Optional: which PSA grade the Cardmarket condition probably gets, and what that grade sells for on eBay ("PSA 8 ≈ $45 · 7–10: $30–$205"), next to every Pokémon card. Uses your own free [PokemonPriceTracker](https://www.pokemonpricetracker.com/free-pokemon-card-price-api) key. |
 | **The same in all your browsers** | Favourites, lists, saved articles and settings follow you to every browser you are signed in to, through your own browser sync (in Chrome: your Google account). Everyone keeps their own data; nothing goes to a server of ours. |
-| **Ignore what is gone** | Offer gone, or you do not want it back? *Ignore* it: no more reminder or badge for it. It waits under *Ignored* (with *Undo*) and counts again as soon as it is back in your cart. |
+| **Ignore what is gone** | Offer gone, or you do not want it back? *Ignore* it: no more reminder or badge for it. It waits under *Ignored* (with *Undo* and *Count it again*) and counts again as soon as it is back in your cart. |
+| **Tidies up after itself** | What is out of your cart and you have seen leaves the list by itself after a week (or 1 to 30 days, or never). The popup says so, with *Bring back*. |
+| **Still for sale?** | One click looks up every saved article and favourite on Cardmarket and says what was sold, what came back and what got more expensive. If Cardmarket first wants to know that you are human, a small window opens for you to tick the box, and the check goes on. |
 | **Replacements for sold cards** | The same card from the same seller, from a seller already in your cart (no extra shipping), or the cheapest similar offer. |
 | **All games in one cart** | Magic, Pokémon, Yu-Gi-Oh!, One Piece, Lorcana… You choose which games go back. |
 | **Favourites and lists** | Save an offer with a ☆, or your whole cart as a list ("Commander deck"), to put it back later with one click. |
@@ -54,8 +56,10 @@ replacement.
 cart page you see at the bottom right what has been saved, and what shipping
 costs per seller.
 
-**2. Cart emptied?** A reminder appears on every Cardmarket page, and
-the icon in the toolbar counts along.
+**2. Cart emptied?** A small button appears at the bottom right of
+Cardmarket, and the icon in the toolbar counts along. Click it to see what
+fell out, or × to be left alone until something else does. (In the settings:
+*Large* opens the whole panel, as below; *Off* leaves only the icon.)
 
 <p align="center">
   <img src="docs/screenshots/panel-reminder.png" width="380" alt="Reminder: Your cart was emptied">

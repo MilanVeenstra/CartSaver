@@ -213,7 +213,7 @@
     "message": "Your cart page could not be read, so nothing was added (Cardmarket may have changed its layout). This extension probably needs an update."
   },
   "errorChallenge": {
-    "message": "Cardmarket is showing a security check. Reload the page, complete the check and try again."
+    "message": "Cardmarket first wants to know that you are human. Try again and tick the box in the window that opens."
   },
   "errorDetails": {
     "message": "Details: $1"
@@ -339,7 +339,7 @@
     "message": "Put articles in your Cardmarket cart as usual, from any game. Cart Saver remembers them by itself."
   },
   "how2": {
-    "message": "When Cardmarket empties your cart, a reminder appears on the site and the icon counts along. Click “Put … back in your cart”, in the popup or in the panel on Cardmarket. Changed your mind? “Undo”."
+    "message": "When Cardmarket empties your cart, a small button appears at the bottom right of the site and the icon counts along. Click “Put … back in your cart”, in the popup or in the panel on Cardmarket. Changed your mind? “Undo”."
   },
   "how3": {
     "message": "When something was sold meanwhile, it gets a stamp. “Find a replacement” looks for the same card at the same seller, at a seller already in your cart, or the cheapest similar offer."
@@ -486,7 +486,7 @@
     "message": "This needs permission for that website."
   },
   "pillAttention": {
-    "message": "Cart Saver · $1 to check"
+    "message": "Cart Saver · $1 out of your cart"
   },
   "pillSaved": {
     "message": "Cart Saver · $1 saved"
@@ -525,10 +525,10 @@
     "message": "$1 of $2"
   },
   "prunedNote": {
-    "message": "$1 articles left the list: sold or ignored, and not looked at for a month."
+    "message": "$1 articles left the list: no longer in your cart, and seen a while ago."
   },
   "prunedNoteOne": {
-    "message": "1 article left the list: sold or ignored, and not looked at for a month."
+    "message": "1 article left the list: no longer in your cart, and seen a while ago."
   },
   "psaErrorKey": {
     "message": "PokemonPriceTracker refused the key ($1). Please check it."
@@ -753,7 +753,7 @@
     "message": "The language Cart Saver speaks. Automatic follows the language of your browser."
   },
   "settingNotify": {
-    "message": "Notifications"
+    "message": "Desktop notifications"
   },
   "settingNotifyHelp": {
     "message": "A notification when saved articles leave your cart while you are elsewhere, and 5 minutes before Cardmarket empties your cart (when the cart page shows that time)."
@@ -777,10 +777,10 @@
     "message": "Fetch now"
   },
   "settingReminder": {
-    "message": "Show a reminder on Cardmarket"
+    "message": "Reminder on Cardmarket"
   },
   "settingReminderHelp": {
-    "message": "When saved articles fell out of your cart, a small panel offers to put them back."
+    "message": "When something fell out of your cart. Small: a button at the bottom right. Large: the whole panel. Off: only the number on the icon."
   },
   "settingSync": {
     "message": "Sync through your browser account"
@@ -964,5 +964,89 @@
   },
   "viewInCart": {
     "message": "View"
+  },
+  "pillOut": {
+    "message": "$1 articles out of your cart · View"
+  },
+  "pillOutOne": {
+    "message": "1 article out of your cart · View"
+  },
+  "pillClose": {
+    "message": "Seen, do not show again"
+  },
+  "unignore": {
+    "message": "Count it again"
+  },
+  "ignoredLeave": {
+    "message": "They leave the list by themselves after $1 days."
+  },
+  "ignoredLeaveOne": {
+    "message": "They leave the list by themselves after 1 day."
+  },
+  "prunedRestore": {
+    "message": "Bring back"
+  },
+  "humanTitle": {
+    "message": "Please confirm that you are human"
+  },
+  "humanLead": {
+    "message": "Cardmarket asks this through Cloudflare. Tick the box in the window that opened; Cart Saver then goes on by itself."
+  },
+  "humanShow": {
+    "message": "Show the window"
+  },
+  "reminderSmall": {
+    "message": "Small"
+  },
+  "reminderLarge": {
+    "message": "Large"
+  },
+  "reminderOff": {
+    "message": "Off"
+  },
+  "settingKeep": {
+    "message": "Clear away what you have seen"
+  },
+  "settingKeepHelp": {
+    "message": "What is out of your cart and you have seen (or ignored) leaves the list by itself after this time. The popup then still lets you bring it back."
+  },
+  "keepDays": {
+    "message": "After $1 days"
+  },
+  "keepDaysOne": {
+    "message": "After 1 day"
+  },
+  "keepAlways": {
+    "message": "Never"
+  },
+  "favCheckNow": {
+    "message": "Check whether your favourites are still for sale"
+  },
+  "favForSaleOn": {
+    "message": "for sale on $1"
+  },
+  "favUnsureOn": {
+    "message": "not sure on $1"
+  },
+  "favCleared": {
+    "message": "$1 favourites removed."
+  },
+  "favClearedOne": {
+    "message": "1 favourite removed."
+  },
+  "syncDeviceHere": {
+    "message": "this browser"
+  },
+  "syncDeviceOther": {
+    "message": "Another browser"
+  },
+  "syncDeviceLast": {
+    "message": "last sent something: $1"
+  },
+  "syncDeviceVersion": {
+    "message": "has version $1: update it"
+  },
+  "syncAlone": {
+    "message": "Only this browser takes part now. Is your other computer missing? Check there that Chrome is signed in to the same Google account, that “Extensions” is on under Chrome > Sync, and that Cart Saver has the same version."
   }
 }

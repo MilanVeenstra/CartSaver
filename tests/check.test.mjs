@@ -25,12 +25,12 @@ const offer = (id, price = 1, name = 'Sol Ring') => ({ articleId: String(id), na
 const rows = (n, from = 5000, price = 1) => Array.from({ length: n }, (_, i) => offer(from + i, price));
 
 /** A parsed page: offer rows, the selectors it has, and where it ended up. */
-function page({ rows: list = [], has = [], url }) {
+function page({ rows: list = [], has = [], url, links = [], searched }) {
   return {
     url,
     doc: {
-      querySelectorAll: () => list.map((o) => ({ offer: o })),
-      querySelector: (selector) => (selector.split(',').some((s) => has.includes(s.trim())) ? {} : null),
+      querySelectorAll: (selector) => (/^a\[/.test(selector) ? links.map((href) => ({ getAttribute: () => href })) : list.map((o) => ({ offer: o }))),
+      querySelector: (selector) => (selector === 'input[name="name"]' ? (searched ? { value: searched } : null) : selector.split(',').some((s) => has.includes(s.trim())) ? {} : null),
     },
   };
 }
@@ -66,20 +66,22 @@ function tab({ items = {}, favorites = {}, check = null, pages = {}, locks, hold
   const cm = {
     OFFER_ROWS: '.article-row',
     sellerSearchUrl: (a) => (a.sellerUrl ? SELLER : null),
+    productCategory: (a) => (String(a.productUrl || '').match(/\/Products\/([^/?#]+)\//) || [])[1] || null,
     alternativesUrl: (a) => (a.productUrl ? PRODUCT : null),
     parseOfferRow: (row) => row.offer,
     isChallenge: () => false,
     async fetchDocument(url) {
       requests.push(url);
       if (hold) await hold;
-      const which = url === SELLER ? pages.seller : pages.product;
+      const ofSeller = url.startsWith(SELLER);
+      const which = ofSeller && typeof pages.seller === 'function' ? pages.seller(url) : ofSeller ? pages.seller : pages.product;
       if (!which) throw Object.assign(new Error('HTTP 500'), { kind: 'http_error' });
       if (which.error) throw Object.assign(new Error(which.error), { kind: which.error });
       return page({ url, ...which });
     },
   };
   const context = vm.createContext({
-    chrome, console, URL, setTimeout, clearTimeout,
+    chrome, console, URL, setTimeout, clearTimeout, setInterval, clearInterval,
     navigator: locks ? { locks } : {},
     document: { visibilityState: 'visible', documentElement: { outerHTML: '<html></html>' }, addEventListener() {} },
   });
@@ -129,6 +131,55 @@ describe('what proves an article was sold', () => {
   it('no offers like it at all on the product page: sold', async () => {
     const t = tab({ items: { [ID]: article() }, pages: { product: { url: PRODUCT, rows: [], has: PRODUCT_PAGE } } });
     assert.equal((await t.run()).counts.gone, 1);
+  });
+});
+
+describe("a seller's stock, further than its first page", () => {
+  const product = { url: PRODUCT, rows: rows(50), has: LOAD_MORE };
+  const paged = (list) => (url) => {
+    const n = Number(new URL(url).searchParams.get('site') || 1);
+    return { url, rows: list[n - 1] || [], has: [...SELLER_PAGE, '.pagination'], links: n < list.length ? [`?name=Sol+Ring&site=${n + 1}`] : [`?name=Sol+Ring&site=${n - 1}`] };
+  };
+
+  it('looks on the next pages: found there', async () => {
+    const t = tab({ items: { [ID]: article() }, pages: { seller: paged([rows(20), [offer(ID)]]), product } });
+    assert.equal((await t.run()).counts.forSale, 1);
+    assert.equal(t.requests.length, 2);
+  });
+
+  it('all pages read, and not there: sold', async () => {
+    const t = tab({ items: { [ID]: article() }, pages: { seller: paged([rows(20), rows(4, 6000)]), product } });
+    assert.equal((await t.run()).counts.gone, 1);
+  });
+
+  it('a next page that shows the same again proves nothing', async () => {
+    const t = tab({ items: { [ID]: article() }, pages: { seller: paged([rows(20), rows(20)]), product } });
+    assert.equal((await t.run()).counts.unsure, 1);
+  });
+
+  it('nothing found, and the page still says what it searched for: sold', async () => {
+    const t = tab({ items: { [ID]: article() }, pages: { seller: { url: SELLER, rows: [], has: SELLER_PAGE, searched: 'Sol Ring' }, product } });
+    assert.equal((await t.run()).counts.gone, 1);
+  });
+
+  it('nothing found for a name the search may not know: unsure', async () => {
+    const name = 'Sol Ring (V.1)';
+    const t = tab({ items: { [ID]: article({ name }) }, pages: { seller: { url: SELLER, rows: [], has: SELLER_PAGE, searched: name }, product } });
+    assert.equal((await t.run()).counts.unsure, 1);
+  });
+});
+
+describe('a whole list at once', () => {
+  it('more than 30, and one product page for favourites of the same card', async () => {
+    const favorites = Object.fromEntries(Array.from({ length: 45 }, (_, i) => [String(3000 + i), { ...article({ articleId: String(3000 + i), sellerUrl: null }), status: undefined }]));
+    const t = tab({ favorites, items: { [ID]: article({ sellerUrl: null }) }, pages: { product: { url: PRODUCT, rows: rows(10, 3000), has: PRODUCT_PAGE } } });
+    const reply = await t.checker.start({ scope: 'favorites' });
+    assert.equal(reply.ok, true);
+    for (let i = 0; i < 400 && t.local.get('cmcs.check')?.state !== 'done'; i += 1) await new Promise((r) => setTimeout(r, 5));
+    const { counts } = t.local.get('cmcs.check');
+    assert.deepEqual([counts.checked, counts.forSale, counts.gone], [45, 10, 35]);
+    assert.equal(t.requests.length, 1);
+    assert.equal(t.item().lastCheck, undefined, 'the saved article was not asked for');
   });
 });
 

@@ -213,7 +213,7 @@
     "message": "Je winkelmandje kon niet worden gelezen, dus er is niets toegevoegd (Cardmarket heeft mogelijk de opmaak veranderd). Deze extensie heeft waarschijnlijk een update nodig."
   },
   "errorChallenge": {
-    "message": "Cardmarket toont een beveiligingscontrole. Ververs de pagina, voltooi de controle en probeer het opnieuw."
+    "message": "Cardmarket wil eerst weten of je geen robot bent. Probeer het opnieuw en vink het aan in het venster dat dan opent."
   },
   "errorDetails": {
     "message": "Details: $1"
@@ -339,7 +339,7 @@
     "message": "Leg artikelen zoals altijd in je winkelmandje op Cardmarket, uit elk spel. Cart Saver onthoudt ze vanzelf."
   },
   "how2": {
-    "message": "Leegt Cardmarket je mandje, dan verschijnt er een melding op de site en telt het icoon mee. Klik op “Zet … terug in je mandje”, in de popup of in het paneel op Cardmarket. Spijt? “Ongedaan maken”."
+    "message": "Leegt Cardmarket je mandje, dan verschijnt er rechtsonder een klein knopje op de site en telt het icoon mee. Klik op “Zet … terug in je mandje”, in de popup of in het paneel op Cardmarket. Spijt? “Ongedaan maken”."
   },
   "how3": {
     "message": "Is iets intussen verkocht, dan krijgt het een stempel. Met “Vervanging zoeken” vind je dezelfde kaart bij dezelfde verkoper, bij een verkoper die al in je mandje zit, of het goedkoopste vergelijkbare aanbod."
@@ -486,7 +486,7 @@
     "message": "Zonder toestemming voor die website kan dit niet aan."
   },
   "pillAttention": {
-    "message": "Cart Saver · $1 te bekijken"
+    "message": "Cart Saver · $1 uit je mandje"
   },
   "pillSaved": {
     "message": "Cart Saver · $1 opgeslagen"
@@ -525,10 +525,10 @@
     "message": "$1 van $2"
   },
   "prunedNote": {
-    "message": "$1 artikelen uit de lijst gehaald: verkocht of genegeerd, en een maand niet meer bekeken."
+    "message": "$1 artikelen uit de lijst gehaald: niet meer in je mandje, en al een tijd geleden gezien."
   },
   "prunedNoteOne": {
-    "message": "1 artikel uit de lijst gehaald: verkocht of genegeerd, en een maand niet meer bekeken."
+    "message": "1 artikel uit de lijst gehaald: niet meer in je mandje, en al een tijd geleden gezien."
   },
   "psaErrorKey": {
     "message": "PokemonPriceTracker weigert de sleutel ($1). Controleer hem."
@@ -753,7 +753,7 @@
     "message": "Waarin Cart Saver met je praat. Automatisch volgt de taal van je browser."
   },
   "settingNotify": {
-    "message": "Meldingen"
+    "message": "Bureaubladmeldingen"
   },
   "settingNotifyHelp": {
     "message": "Een melding als opgeslagen artikelen uit je mandje verdwijnen terwijl je ergens anders bent, en 5 minuten voordat Cardmarket je mandje leegt (als de mandjepagina die tijd toont)."
@@ -777,10 +777,10 @@
     "message": "Nu ophalen"
   },
   "settingReminder": {
-    "message": "Melding tonen op Cardmarket"
+    "message": "Melding op Cardmarket"
   },
   "settingReminderHelp": {
-    "message": "Als opgeslagen artikelen uit je mandje zijn verdwenen, biedt een klein paneel aan om ze terug te zetten."
+    "message": "Als er iets uit je mandje is gevallen. Klein: een knopje rechtsonder. Groot: het hele paneel. Uit: alleen het cijfer op het icoon."
   },
   "settingSync": {
     "message": "Synchroniseren via je browser-account"
@@ -964,5 +964,89 @@
   },
   "viewInCart": {
     "message": "Bekijken"
+  },
+  "pillOut": {
+    "message": "$1 artikelen uit je mandje · Bekijk"
+  },
+  "pillOutOne": {
+    "message": "1 artikel uit je mandje · Bekijk"
+  },
+  "pillClose": {
+    "message": "Gezien, niet meer tonen"
+  },
+  "unignore": {
+    "message": "Weer meetellen"
+  },
+  "ignoredLeave": {
+    "message": "Na $1 dagen verdwijnen ze vanzelf uit de lijst."
+  },
+  "ignoredLeaveOne": {
+    "message": "Na 1 dag verdwijnen ze vanzelf uit de lijst."
+  },
+  "prunedRestore": {
+    "message": "Terughalen"
+  },
+  "humanTitle": {
+    "message": "Even bevestigen dat je geen robot bent"
+  },
+  "humanLead": {
+    "message": "Cardmarket vraagt dit via Cloudflare. Vink het aan in het venster dat is geopend; daarna gaat Cart Saver vanzelf verder."
+  },
+  "humanShow": {
+    "message": "Toon het venster"
+  },
+  "reminderSmall": {
+    "message": "Klein"
+  },
+  "reminderLarge": {
+    "message": "Groot"
+  },
+  "reminderOff": {
+    "message": "Uit"
+  },
+  "settingKeep": {
+    "message": "Gelezen artikelen opruimen"
+  },
+  "settingKeepHelp": {
+    "message": "Wat uit je mandje is en je al hebt gezien (of genegeerd), gaat na deze tijd vanzelf uit de lijst. In de popup kun je het dan nog terughalen."
+  },
+  "keepDays": {
+    "message": "Na $1 dagen"
+  },
+  "keepDaysOne": {
+    "message": "Na 1 dag"
+  },
+  "keepAlways": {
+    "message": "Nooit"
+  },
+  "favCheckNow": {
+    "message": "Controleren of je favorieten nog te koop zijn"
+  },
+  "favForSaleOn": {
+    "message": "te koop op $1"
+  },
+  "favUnsureOn": {
+    "message": "niet zeker op $1"
+  },
+  "favCleared": {
+    "message": "$1 favorieten weggehaald."
+  },
+  "favClearedOne": {
+    "message": "1 favoriet weggehaald."
+  },
+  "syncDeviceHere": {
+    "message": "deze browser"
+  },
+  "syncDeviceOther": {
+    "message": "Andere browser"
+  },
+  "syncDeviceLast": {
+    "message": "laatst iets verstuurd: $1"
+  },
+  "syncDeviceVersion": {
+    "message": "heeft versie $1: werk die bij"
+  },
+  "syncAlone": {
+    "message": "Alleen deze browser doet nu mee. Staat je andere computer er niet bij? Kijk daar of Chrome op hetzelfde Google-account is ingelogd, of bij Chrome > Synchronisatie “Extensies” aanstaat, en of Cart Saver dezelfde versie heeft."
   }
 }

@@ -10,11 +10,13 @@
  *    or Cardmarket is about to empty it (5 minutes before the time it shows).
  * 4. Optional: asks an open Cardmarket tab to look at the cart every 10
  *    minutes while you are at the computer.
- * 5. Once a day: forgets unavailable and ignored articles older than a month, and
- *    (optional) reads Cardmarket's public price guide for the saved cards.
+ * 5. Once a day: takes articles you have seen (or ignored) long enough off the
+ *    list, and (optional) reads Cardmarket's public price guide for the saved cards.
  * 6. Product pictures for the popup (see images.js).
  * 7. Optional: estimated PSA values for Pokémon cards (see psa.js).
  * 8. The same saved data in all your browsers, through your own browser sync (see sync.js).
+ * 9. When Cloudflare stops something you asked for: opens that page in a small
+ *    window, so you can answer "are you human?" yourself (see src/content/human.js).
  */
 importScripts('../shared/i18n.js', '../shared/store.js', 'images.js', 'psa.js', 'sync.js');
 
@@ -138,25 +140,39 @@ async function ensureUpdateAlarm() {
 
 const EXPIRY_ALARM = 'cmcs.expiry';
 const EXPIRY_WARN_MS = 5 * 60 * 1000;
-async function notify(id, title, message, url) {
+/** `buttons`: at most two titles; what they do is remembered with the notification. */
+async function notify(id, title, message, url, { buttons = [], articleIds = [] } = {}) {
   const settings = await store.getSettings();
   if (!settings.notify || !chrome.notifications) return false;
-  await chrome.storage.session.set({ [`cmcs.notification.${id}`]: url });
+  await chrome.storage.session.set({ [`cmcs.notification.${id}`]: { url, articleIds } });
   await chrome.notifications.create(id, {
     type: 'basic',
     iconUrl: chrome.runtime.getURL('icons/icon128.png'),
     title,
     message,
     priority: 1,
+    ...(buttons.length ? { buttons: buttons.map((label) => ({ title: label })) } : {}),
   });
   return true;
 }
 
+/** What a notification was about: { url, articleIds }. It is closed. */
+async function takeNotification(id) {
+  const key = `cmcs.notification.${id}`;
+  const about = (await chrome.storage.session.get(key))[key] || {};
+  chrome.notifications.clear(id);
+  return about;
+}
+
+/** "Ignore" on the notification: those articles stop counting (they are still under "Ignored"). */
+async function ignoreFromNotification(id) {
+  const { articleIds = [] } = await takeNotification(id);
+  if (articleIds.length) await store.ignoreItems(articleIds);
+}
+
 /** Open (or show) the Cardmarket cart a notification was about. */
 async function openFromNotification(id) {
-  const key = `cmcs.notification.${id}`;
-  const url = (await chrome.storage.session.get(key))[key];
-  chrome.notifications.clear(id);
+  const { url } = await takeNotification(id);
   if (!url) return;
   const [tab] = await chrome.tabs.query({ url: `${url.split('?')[0]}*` });
   if (tab) {
@@ -252,13 +268,11 @@ async function ensureDailyAlarm() {
   if (!(await chrome.alarms.get(DAILY_ALARM))) await chrome.alarms.create(DAILY_ALARM, { delayInMinutes: 1, periodInMinutes: 24 * 60 });
 }
 
-/** Sold articles nobody looked at for a month leave the list; the popup says so once. */
+/** What you have seen (or ignored) long enough ago leaves the list; the popup says so once, with a way back. */
 async function pruneStale() {
-  const ids = store.staleIds(await store.getItems());
-  if (!ids.length) return 0;
-  await store.removeItems(ids);
-  await store.updateMeta((meta) => ({ ...meta, pruned: { count: ((meta.pruned && meta.pruned.count) || 0) + ids.length, at: Date.now() } }));
-  return ids.length;
+  const removed = await store.expireSeen();
+  if (removed.length) await store.notePruned(removed);
+  return removed.length;
 }
 
 /**
@@ -346,6 +360,49 @@ async function daily() {
   await sync.merge().catch(() => {});
 }
 
+// --- "Are you human?" --------------------------------------------------------------------
+
+const CARDMARKET = 'https://www.cardmarket.com';
+let opening = null;
+
+/** Show a Cardmarket page in a small window of its own, for you to answer Cloudflare there. */
+async function openChallenge(url, incognito) {
+  const current = await store.getChallenge();
+  if (current && current.state === 'open' && (await showChallenge())) return current;
+  const id = crypto.randomUUID();
+  // Written before the window opens: its page asks for this as soon as it loads.
+  await store.updateChallenge(() => ({ id, url, at: Date.now(), windowId: null, state: 'open' }));
+  try {
+    const win = await chrome.windows.create({ url, type: 'popup', focused: true, width: 560, height: 720, ...(incognito ? { incognito: true } : {}) });
+    await store.updateChallenge((c) => (c && c.id === id ? { ...c, windowId: win.id } : undefined));
+  } catch (err) {
+    await store.updateChallenge((c) => (c && c.id === id ? null : undefined));
+    throw err;
+  }
+  return store.getChallenge();
+}
+
+/** That window to the front. Resolves to false when it is not there any more. */
+async function showChallenge() {
+  const current = await store.getChallenge();
+  if (!current || current.windowId == null) return false;
+  try {
+    await chrome.windows.update(current.windowId, { focused: true, drawAttention: true });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** It is over ('passed' or 'closed'): tell who waits for it, and close the window. */
+async function endChallenge(state) {
+  if (opening) await opening.catch(() => {});
+  const current = await store.getChallenge();
+  if (!current || current.state !== 'open') return;
+  await store.updateChallenge((c) => (c && c.id === current.id ? { ...c, state } : undefined));
+  if (current.windowId != null) await chrome.windows.remove(current.windowId).catch(() => {});
+}
+
 // --- Wiring ---------------------------------------------------------------------------
 
 function setUp() {
@@ -360,11 +417,18 @@ function setUp() {
 
 chrome.runtime.onInstalled.addListener(setUp);
 chrome.runtime.onStartup.addListener(setUp);
+// A window from before the browser was closed is gone.
+chrome.runtime.onStartup.addListener(() => store.updateChallenge(() => null));
+chrome.windows.onRemoved.addListener(async (windowId) => {
+  const current = await store.getChallenge();
+  if (current && current.windowId === windowId && current.state === 'open') await store.updateChallenge((c) => (c && c.id === current.id ? { ...c, state: 'closed' } : undefined));
+});
 chrome.alarms.onAlarm.addListener((alarm) => {
   if (alarm.name === UPDATE_ALARM) checkForNewVersion();
   else if (alarm.name === EXPIRY_ALARM) warnExpiry();
   else if (alarm.name === AWAY_ALARM) awayCheck();
   else if (alarm.name === DAILY_ALARM) daily();
+  else if (alarm.name === sync.RETRY_ALARM) sync.merge();
   else if (alarm.name === SWEEP_ALARM) store.getJob().then((job) => store.sweepUntriedFavorites(job)).then(sweepSoon);
 });
 chrome.storage.onChanged.addListener((changes, area) => {
@@ -378,7 +442,7 @@ chrome.storage.onChanged.addListener((changes, area) => {
   // Your other browsers: what changed here goes along a little later, in one go.
   if (changes[store.KEYS.items] || changes[store.KEYS.favorites] || changes[store.KEYS.carts] || changes[store.KEYS.settings]) {
     const turnedOn = changes[store.KEYS.settings] && !(changes[store.KEYS.settings].oldValue || {}).cloudSync && (changes[store.KEYS.settings].newValue || {}).cloudSync;
-    sync.mergeSoon(turnedOn ? 500 : 10000);
+    sync.mergeSoon(turnedOn ? 500 : undefined);
   }
   if (changes[store.KEYS.meta]) {
     const before = (changes[store.KEYS.meta].oldValue || {}).cartExpiry;
@@ -413,7 +477,7 @@ const fromCardmarket = (sender) => {
 
 // Something came in from another browser.
 chrome.storage.onChanged.addListener((changes, area) => {
-  if (area === 'sync') sync.mergeSoon(1500);
+  if (area === 'sync') sync.mergeSoon(1000);
 });
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   if (!message || message.type !== 'cmcs.syncNow' || !fromOwnPage(sender)) return false;
@@ -436,13 +500,53 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   if (!message || message.type !== 'cmcs.notify' || message.kind !== 'emptied' || !fromCardmarket(sender)) return false;
   if (!/^[a-z]{2}$/.test(String(message.lang)) || !/^[A-Z][A-Za-z0-9]+$/.test(String(message.game))) return false;
   const count = message.count || 0;
+  const articleIds = (Array.isArray(message.articleIds) ? message.articleIds : []).map(String).filter((id) => /^\d+$/.test(id));
   i18n.ready
-    .then(() => notify(`emptied-${message.game}`, t('notifyEmptiedTitle'), tn('notifyEmptiedText', count, count), cartUrl(message.lang, message.game)))
+    .then(() =>
+      notify(`emptied-${message.game}`, t('notifyEmptiedTitle'), tn('notifyEmptiedText', count, count), cartUrl(message.lang, message.game), {
+        buttons: articleIds.length ? [t('detailIgnore')] : [],
+        articleIds,
+      }),
+    )
     .then(
     (shown) => sendResponse({ ok: shown }),
     () => sendResponse({ ok: false }),
   );
   return true;
+});
+// Cloudflare's "are you human?", from a Cardmarket tab that is working for you.
+chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
+  if (!message || !/^cmcs\.challenge/.test(String(message.type)) || !(fromCardmarket(sender) || fromOwnPage(sender))) return false;
+  const answer = (promise) => {
+    promise.then(
+      (value) => sendResponse({ ok: true, ...(value || {}) }),
+      (err) => sendResponse({ ok: false, error: err.message }),
+    );
+    return true;
+  };
+  if (message.type === 'cmcs.challenge') {
+    let url;
+    try {
+      url = new URL(message.url);
+    } catch {
+      return false;
+    }
+    if (url.origin !== CARDMARKET) return false;
+    opening = openChallenge(url.href, Boolean(sender.tab && sender.tab.incognito)).finally(() => (opening = null));
+    return answer(opening.then(({ id }) => ({ id })));
+  }
+  if (message.type === 'cmcs.challengeShow') return answer(showChallenge().then(() => null));
+  if (message.type === 'cmcs.challengeClose') return answer(endChallenge('closed'));
+  if (message.type === 'cmcs.challengePassed') {
+    // Only the window that was opened for it: another tab that loads says nothing about this check.
+    const passed = async () => {
+      if (opening) await opening.catch(() => {});
+      const current = await store.getChallenge();
+      if (current && sender.tab && sender.tab.windowId === current.windowId) await endChallenge('passed');
+    };
+    return answer(passed());
+  }
+  return false;
 });
 // Allowed at last to reach an opt-in website that was switched on (in another
 // browser, through sync): use it right away. Switching a feature on here asks
@@ -468,6 +572,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
 i18n.onChange(() => updateBadge());
 if (chrome.notifications) {
   chrome.notifications.onClicked.addListener(openFromNotification);
+  chrome.notifications.onButtonClicked.addListener(ignoreFromNotification);
 }
 
 // Also after the extension was switched off and on (no onInstalled / onStartup then).
@@ -483,4 +588,4 @@ sync.mergeSoon(3000);
 
 // Exposed for the end-to-end test.
 self.cmcsCheckForNewVersion = checkForNewVersion;
-self.cmcs = { warnExpiry, scheduleExpiryAlarm, awayCheck, refreshPrices, pruneStale, notify, images, sweepSoon, psa, sync };
+self.cmcs = { warnExpiry, scheduleExpiryAlarm, awayCheck, refreshPrices, pruneStale, notify, ignoreFromNotification, images, sweepSoon, psa, sync };

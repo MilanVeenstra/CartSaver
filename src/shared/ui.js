@@ -436,7 +436,7 @@
    * The check "are my articles still for sale?": its progress (with Stop), or
    * what it found (with ×). Null when there is nothing to show.
    */
-  function checkBox(check, { onStop, onClose, now = Date.now() } = {}) {
+  function checkBox(check, { onStop, onClose, onHuman, now = Date.now() } = {}) {
     const t = CMCS.t;
     if (!check) return null;
     const stale = (check.state === 'running' || check.state === 'pending') && now - (check.heartbeatAt || check.at || 0) > 2 * 60 * 1000;
@@ -448,7 +448,7 @@
         'div',
         { class: 'cmcs-check', role: 'status' },
         h('div', { class: 'cmcs-check-text' }, check.state === 'pending' ? t('checkWaiting') : t('checkRunning', check.done || 0, total)),
-        check.current ? h('div', { class: 'cmcs-item-note' }, check.current) : null,
+        check.waiting === 'human' ? humanNote(onHuman) : check.current ? h('div', { class: 'cmcs-item-note' }, check.current) : null,
         check.state === 'running' ? h('div', { class: 'cmcs-progress' }, h('div', { style: `width:${pct}%` })) : null,
         onStop && !check.cancel ? h('button', { type: 'button', class: 'cmcs-btn cmcs-btn--ghost cmcs-btn--small', onclick: onStop }, t('stop')) : null,
       );
@@ -525,10 +525,24 @@
     ].filter(Boolean);
   }
 
-  /** A refill's outcome in one sentence: "2 articles back in your cart. 1 did not work." */
+  /** "Cardmarket wants to know whether you are human": in the window that opened, and a button to find it. */
+  function humanNote(onShow) {
+    return h(
+      'div',
+      { class: 'cmcs-human', role: 'alert' },
+      h('strong', null, CMCS.t('humanTitle')),
+      h('span', null, CMCS.t('humanLead')),
+      onShow ? h('button', { type: 'button', class: 'cmcs-btn cmcs-btn--small', onclick: onShow }, CMCS.t('humanShow')) : null,
+    );
+  }
+
+  /** Something of a refill did not go back (whole articles, or some of their copies). */
+  const refillFailed = (job) => (job.failed || 0) > 0 || (job.failedCopies || 0) > 0;
+
+  /** A refill's outcome in one sentence, in copies like its button: "4 articles back in your cart. 1 did not work." */
   function resultText(job) {
-    const added = job.added || 0;
-    const failed = job.failed || 0;
+    const added = job.addedCopies != null ? job.addedCopies : job.added || 0;
+    const failed = job.failedCopies != null ? job.failedCopies : job.failed || 0;
     return [
       added || !failed ? CMCS.tn('resultBack', added, String(added)) : null,
       failed ? CMCS.tn('resultFailed', failed, String(failed)) : null,
@@ -710,6 +724,8 @@
     .cmcs-seg button[aria-pressed="true"] { background: var(--cmcs-primary-bg); color: var(--cmcs-primary-text); cursor: default; }
     .cmcs-seg--large button { font-size: 12px; font-weight: 600; letter-spacing: 0; padding: 4px 10px; }
     a.cmcs-btn:hover { text-decoration: none; }
+    .cmcs-human { display: flex; flex-direction: column; align-items: flex-start; gap: 4px; margin: 8px 0; padding: 10px 12px; background: var(--cmcs-surface); border-left: 3px solid var(--cmcs-red); }
+    .cmcs-human .cmcs-btn { margin-top: 4px; }
     .cmcs-icon-btn {
       appearance: none; border: 0; background: transparent; color: var(--cmcs-disabled);
       width: 26px; height: 26px; border-radius: 0; cursor: pointer; padding: 0;
@@ -863,6 +879,8 @@
     shortDate,
     shortDateTime,
     checkBox,
+    humanNote,
+    refillFailed,
     priceHistoryBlock,
     pricesUpLine,
     STYLES,

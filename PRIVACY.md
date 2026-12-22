@@ -27,7 +27,9 @@ je browser-account* aan (standaard aan, uit te zetten in de instellingen),
 dan gaan je favorieten, lijsten, opgeslagen artikelen en instellingen ook via
 de sync van je eigen browser naar je andere browsers. In Chrome is dat je
 Google-account. Je API-sleutel, plaatjes, prijsgeschiedenis en prijzen uit de
-prijsgids gaan niet mee: die blijven in elke browser apart. Die sync is van jou en van je browser. Wij hebben er
+prijsgids gaan niet mee: die blijven in elke browser apart. Wel gaat mee
+op welk systeem je browser draait (bijvoorbeeld Windows) en welke versie van
+Cart Saver je hebt, zodat de instellingen kunnen laten zien welke browsers meedoen. Die sync is van jou en van je browser. Wij hebben er
 geen toegang toe.
 
 **Wat Cart Saver op cardmarket.com doet.** Alles via je eigen ingelogde
@@ -69,8 +71,11 @@ Het gebruik van informatie door Cart Saver volgt het
 [gebruikersgegevensbeleid van de Chrome Web Store](https://developer.chrome.com/docs/webstore/program-policies/user-data-faq),
 inclusief de eisen voor beperkt gebruik (Limited Use).
 
-**Hoe lang.** Tot jij het weghaalt. Verkochte en genegeerde artikelen gaan na
-een maand vanzelf uit de lijst. *Alles wissen* in de instellingen wist alles
+**Hoe lang.** Tot jij het weghaalt. Wat uit je mandje is en je al hebt
+gezien of genegeerd, gaat na een week vanzelf uit de lijst (je kiest zelf na
+hoeveel dagen, of nooit); verkochte en genegeerde artikelen in elk geval na
+een maand. De laatste 200 kun je in de popup nog terughalen tot je op OK
+klikt. *Alles wissen* in de instellingen wist alles
 wat Cart Saver bewaart: artikelen, favorieten, lijsten, je gebruikersnaam, je
 API-sleutel, plaatjes, prijzen en instellingen (alleen de taal en de
 sync-schakelaar blijven staan), ook uit de sync van je browser-account.
@@ -102,7 +107,9 @@ browser account* on (on by default, can be switched off in the settings),
 your favourites, lists, saved articles and settings also travel through your
 own browser's sync to your other browsers. In Chrome that is your Google
 account. Your API key, pictures, price history and price-guide prices do not
-travel: they stay separate in every browser. That sync belongs to you and your browser. We have no access
+travel: they stay separate in every browser. What system your browser runs
+on (for example Windows) and your version of Cart Saver do travel, so the
+settings can show which browsers take part. That sync belongs to you and your browser. We have no access
 to it.
 
 **What Cart Saver does on cardmarket.com.** All through your own logged-in
@@ -142,8 +149,10 @@ Cart Saver's use of information adheres to the
 [Chrome Web Store User Data Policy](https://developer.chrome.com/docs/webstore/program-policies/user-data-faq),
 including the Limited Use requirements.
 
-**How long.** Until you remove it. Sold and ignored articles leave the list
-by themselves after a month. *Delete everything* in the settings deletes
+**How long.** Until you remove it. What is out of your cart and you have seen or
+ignored leaves the list by itself after a week (you choose after how many
+days, or never); sold and ignored articles after a month in any case. The
+last 200 can still be brought back in the popup until you click OK. *Delete everything* in the settings deletes
 everything Cart Saver keeps: articles, favourites, lists, your username, your
 API key, pictures, prices and settings (only the language and the sync switch
 stay), also from your browser account's sync. When you remove the extension,

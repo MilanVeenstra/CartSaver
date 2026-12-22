@@ -139,7 +139,7 @@ before(async () => {
   });
   sw = await extensionWorker(context);
   extensionId = new URL(sw.url()).host;
-  await sw.evaluate((delayMs) => chrome.storage.local.set({ 'cmcs.settings': { delayMs } }), DELAY_MS);
+  await sw.evaluate((delayMs) => chrome.storage.local.set({ 'cmcs.settings': { delayMs, reminder: 'large' } }), DELAY_MS);
 });
 
 after(async () => {
@@ -148,6 +148,9 @@ after(async () => {
 
 describe('Cardmarket Cart Saver', () => {
   let page;
+  before(async () => {
+    page = await context.newPage();
+  });
 
   it('saves every article when the cart page is opened', async () => {
     mock.state.cart = new Map([
@@ -155,7 +158,6 @@ describe('Cardmarket Cart Saver', () => {
       [MAGE, 1],
       [EPHEMERATE, 1],
     ]);
-    page = await context.newPage();
     await page.goto(`${CM}/en/Magic/ShoppingCart`);
 
     const saved = await waitFor(async () => {
@@ -242,7 +244,7 @@ describe('Cardmarket Cart Saver', () => {
       assert.ok(posts[i].at - posts[i - 1].at >= DELAY_MS, 'requests are spaced out');
     }
 
-    await waitFor(async () => /2 artikelen terug in je mandje\. 1 lukte niet\./.test(await widget(page).innerText()), 'summary');
+    await waitFor(async () => /3 artikelen terug in je mandje\. 1 lukte niet\./.test(await widget(page).innerText()), 'summary');
     assert.equal(await sw.evaluate(() => chrome.action.getBadgeText({})), '');
     await shot(widget(page), '03-refill-summary');
   });
@@ -348,15 +350,55 @@ describe('Cardmarket Cart Saver', () => {
     await sw.evaluate(() => chrome.storage.local.set({ 'cmcs.job': null }));
 
     await page.goto(`${CM}/en/Magic`);
+    // A window opens for you to answer it; closed without an answer, the job stops.
+    const opened = context.waitForEvent('page');
     await widget(page).getByRole('button', { name: /^Zet 1 terug in je mandje/ }).click();
+    const human = await opened;
+    await waitFor(async () => /geen robot/.test(await widget(page).innerText()), 'says what it waits for');
+    assert.equal((await storage())['cmcs.job'].waiting, 'human');
+    await shot(widget(page), '34-human-check');
+    await human.close();
     const job = await waitFor(async () => {
       const j = (await storage())['cmcs.job'];
       return j && j.state === 'error' && j;
     }, 'job stopped');
     assert.equal(job.error, 'challenge');
     assert.equal((await items())[MAGE].status, 'missing');
-    assert.match(await widget(page).innerText(), /beveiligingscontrole/);
+    await waitFor(async () => /geen robot/.test(await widget(page).innerText()), 'and says so');
     mock.state.challenge = false;
+  });
+
+  it('goes on by itself once you answered the Cloudflare check in its window', async () => {
+    mock.state.challenge = true;
+    await sw.evaluate(() => chrome.storage.local.set({ 'cmcs.job': null }));
+    await page.goto(`${CM}/en/Magic`);
+    const opened = context.waitForEvent('page');
+    await widget(page).getByRole('button', { name: /^Zet 1 terug in je mandje/ }).click();
+    const human = await opened;
+    await waitFor(async () => (await storage())['cmcs.job']?.waiting === 'human', 'waiting for you');
+    assert.equal((await storage())['cmcs.challenge'].state, 'open');
+    // Another Cardmarket tab that loads says nothing about it.
+    const other = await context.newPage();
+    await other.goto(`${CM}/en/Magic`);
+    await other.waitForTimeout(800);
+    assert.equal((await storage())['cmcs.challenge'].state, 'open', 'only its own window counts');
+    await other.close();
+    // You tick the box: the real page loads in the window.
+    mock.state.challenge = false;
+    const closed = human.waitForEvent('close');
+    await human.goto((await storage())['cmcs.challenge'].url).catch(() => {});
+    const job = await waitFor(async () => {
+      const j = (await storage())['cmcs.job'];
+      return j && j.state === 'done' && j;
+    }, 'job done');
+    await closed;
+    assert.equal(job.error, null);
+    assert.equal(job.added, 1);
+    assert.equal(mock.state.cart.get(MAGE), 1);
+    // As it was for the tests after this one.
+    await closeResult(page);
+    mock.state.cart.delete(MAGE);
+    await patchItems({ [MAGE]: { status: 'missing', lastAttempt: null } });
   });
 
   it('never treats an unreadable cart page as empty', async (t) => {
@@ -631,8 +673,7 @@ describe('Cardmarket Cart Saver', () => {
 
     await sw.evaluate(() => chrome.storage.local.set({ 'cmcs.job': null }));
     await page.goto(`${SOL_RING_URL}?language=1&minCondition=1&isFoil=Y#articleRow${SOL_MINT}`);
-    await waitFor(() => widget(page).isVisible(), 'notice');
-    assert.match(await widget(page).innerText(), /Favoriet niet op deze pagina/);
+    await waitFor(async () => /Favoriet niet op deze pagina/.test(await widget(page).innerText().catch(() => '')), 'notice');
     assert.equal(
       await widget(page).getByRole('link', { name: 'Zoek bij deze verkoper' }).getAttribute('href'),
       `${CM}/en/Magic/Users/MintCondition/Offers/Singles?name=Sol+Ring`,
@@ -1014,6 +1055,79 @@ describe('Cardmarket Cart Saver', () => {
       assert.equal(bog.status, 'partial');
       assert.equal(bog.amount, 1);
       assert.equal(bog.wantedAmount, 2);
+      assert.equal(bog.lastAttempt.reason, 'amount', 'and it says why');
+      assert.equal(job.addedCopies, 1);
+      assert.equal(job.failedCopies, 1);
+      await waitFor(async () => /1 artikel terug in je mandje\. 1 lukte niet\./.test(await widget(page).innerText()), 'told in copies');
+    });
+
+    describe('several copies of one card', () => {
+      const bogWith = async (cart, wanted) => {
+        await closeResult(page);
+        await sw.evaluate(() => chrome.storage.local.set({ 'cmcs.job': null }));
+        mock.state.cart = new Map([[SOL_RING, 1], [MAGE, 1], ...(cart ? [[BOG, cart]] : [])]);
+        await patchItems({
+          [BOG]: { status: cart ? 'partial' : 'missing', amount: cart || 1, wantedAmount: wanted, lastAttempt: null, seenAt: null },
+          [MAGE]: { status: 'in_cart' },
+          [SOL_RING]: { status: 'in_cart' },
+        });
+        await page.goto(`${CM}/en/Magic`);
+      };
+      after(async () => {
+        mock.state.stock.clear();
+        mock.state.oneCopyPerAdd = false;
+        await closeResult(page);
+        mock.state.cart = new Map([[BOG, 2]]);
+        await patchItems({ [BOG]: { status: 'in_cart', amount: 2, wantedAmount: 2, lastAttempt: null } });
+      });
+
+      it('puts back as many as the seller still has', async () => {
+        await bogWith(0, 8);
+        mock.state.stock.set(BOG, 7);
+        const before = addRequests().length;
+        const job = await refillVia(widget(page).getByRole('button', { name: /^Zet 8 terug in je mandje/ }));
+        assert.equal(mock.state.cart.get(BOG), 7, 'not just one');
+        assert.deepEqual(postsFor(before, BOG).map((post) => amountOf(post, BOG)), ['8', '4', '2', '1']);
+        assert.equal(job.addedCopies, 7);
+        const bog = (await items())[BOG];
+        assert.deepEqual([bog.status, bog.amount, bog.wantedAmount], ['partial', 7, 8]);
+      });
+
+      it('sends the rest again when Cardmarket takes one at a time, and Undo takes out all of them', async () => {
+        await bogWith(1, 4);
+        mock.state.stock.clear();
+        mock.state.oneCopyPerAdd = true;
+        const job = await refillVia(widget(page).getByRole('button', { name: /^Zet 3 terug in je mandje/ }));
+        assert.equal(mock.state.cart.get(BOG), 4);
+        assert.equal(job.addedCopies, 3);
+        assert.equal(job.failedCopies, 0);
+        assert.equal((await items())[BOG].status, 'in_cart');
+        const undone = await page.evaluate(() => null).then(() =>
+          sw.evaluate(async (jobId) => {
+            const [tab] = await chrome.tabs.query({ url: 'https://www.cardmarket.com/*' });
+            return chrome.tabs.sendMessage(tab.id, { type: 'cmcs.undo', jobId });
+          }, job.id),
+        );
+        assert.deepEqual(undone, { ok: true, removed: 3 });
+        assert.equal(mock.state.cart.get(BOG), 1, 'the one that was there stays');
+      });
+
+      it('a saved list with more copies than are in the cart adds the rest', async () => {
+        mock.state.oneCopyPerAdd = false;
+        await bogWith(1, 1);
+        await patchItems({ [BOG]: { status: 'in_cart' } });
+        const bog = (await items())[BOG];
+        await sw.evaluate((list) => chrome.storage.local.set({ 'cmcs.carts': [list] }), {
+          id: 'four', name: 'Vier Bogs', game: 'Magic', createdAt: Date.now(), items: [{ ...bog, status: undefined, amount: 4, wantedAmount: 4 }],
+        });
+        await page.goto(`${CM}/en/Magic/ShoppingCart`);
+        await waitFor(() => widget(page).locator('[data-cart-id="four"]').isVisible(), 'the list');
+        const job = await refillVia(widget(page).locator('[data-cart-id="four"]').getByRole('button'));
+        assert.equal(job.addedCopies, 3);
+        assert.equal(mock.state.cart.get(BOG), 4);
+        await sw.evaluate(() => chrome.storage.local.set({ 'cmcs.carts': [] }));
+        await page.waitForTimeout(1500);
+      });
     });
 
     it('keeps an article on the list after an unclear refusal, and gives up after the second', async (t) => {
@@ -1068,7 +1182,7 @@ describe('Cardmarket Cart Saver', () => {
     });
 
     it('runs one refill at a time and offers to continue when its tab closes', async (t) => {
-      t.after(() => sw.evaluate((delayMs) => chrome.storage.local.set({ 'cmcs.settings': { delayMs } }), DELAY_MS));
+      t.after(() => sw.evaluate((delayMs) => chrome.storage.local.set({ 'cmcs.settings': { delayMs, reminder: 'large' } }), DELAY_MS));
       mock.state.cart = new Map([
         [BOG, 1],
         [MAGE, 1],
@@ -1081,7 +1195,7 @@ describe('Cardmarket Cart Saver', () => {
       mock.state.cart = new Map([[BOG, 1]]);
       await page.goto(`${CM}/en/Magic`);
       await waitFor(async () => Object.values(await items()).filter((i) => i.status === 'missing').length === 3, 'three missing');
-      await sw.evaluate(() => chrome.storage.local.set({ 'cmcs.settings': { delayMs: 2500 } }));
+      await sw.evaluate(() => chrome.storage.local.set({ 'cmcs.settings': { delayMs: 2500, reminder: 'large' } }));
 
       const runner = await context.newPage();
       await runner.goto(`${CM}/en/Magic`);
@@ -1102,7 +1216,7 @@ describe('Cardmarket Cart Saver', () => {
       await runner.close();
       await waitFor(() => widget(page).getByText('Terugzetten onderbroken').isVisible(), 'interrupted job noticed', 20000);
       await shot(widget(page), '13-interrupted');
-      await sw.evaluate(() => chrome.storage.local.set({ 'cmcs.settings': { delayMs: 300 } }));
+      await sw.evaluate(() => chrome.storage.local.set({ 'cmcs.settings': { delayMs: 300, reminder: 'large' } }));
       await widget(page).getByRole('button', { name: /^Doorgaan \(\d te gaan\)$/ }).click();
       await waitFor(async () => {
         const j = (await storage())['cmcs.job'];
@@ -1194,7 +1308,7 @@ describe('Cardmarket Cart Saver', () => {
       const before = mock.state.requests.length;
       await widget(page).getByRole('button', { name: 'Ongedaan maken' }).click();
       await waitFor(async () => (await storage())['cmcs.job']?.undone, 'undone');
-      await waitFor(() => widget(page).getByText('2 artikelen weer uit je mandje gehaald.').isVisible(), 'undo notice');
+      await waitFor(() => widget(page).getByText(/artikelen weer uit je mandje gehaald\./).isVisible(), 'undo notice');
       assert.equal(mock.state.cart.size, 0);
       const removals = removeRequests(before).map((r) => new URLSearchParams(r.body));
       assert.equal(removals.length, 2);
@@ -2499,6 +2613,31 @@ describe('Cardmarket Cart Saver', () => {
       await waitFor(async () => (await check()).state === 'done', 'run on the real page', 30000);
     });
 
+    it('in the Favourites tab: only the favourites, also through a Cloudflare check', async () => {
+      await sw.evaluate(() => chrome.storage.local.set({ 'cmcs.check': null }));
+      await page.goto(`${CM}/en/Magic`);
+      const popup = await context.newPage();
+      await popup.setViewportSize({ width: 400, height: 600 });
+      await popup.goto(`chrome-extension://${extensionId}/src/popup/popup.html`);
+      await popup.locator('#tab-fav').click();
+      mock.state.challengeReads = true;
+      const opened = context.waitForEvent('page');
+      await popup.locator('#fav-list .cmcs-link', { hasText: /^Controleren$/ }).click();
+      const human = await opened;
+      await waitFor(async () => /geen robot/.test(await popup.locator('#check').innerText()), 'the popup says so');
+      await shot(popup, '35-favourites-human');
+      mock.state.challengeReads = false;
+      await human.goto(`${CM}/en/Magic`).catch(() => {});
+      const done = await waitFor(async () => {
+        const c = await check();
+        return c && c.state === 'done' && c;
+      }, 'check finished', 30000);
+      assert.equal(done.counts.checked, 1, 'only the favourite');
+      assert.equal(done.scope, 'favorites');
+      await waitFor(async () => /te koop op/.test(await popup.locator('#fav-list').innerText()), 'and when it was looked at');
+      await popup.close();
+    });
+
     it('marks an article sold only where a page plainly should show it', async () => {
       const CHEAP = '1611110005'; // BudgetCards, 1.29
       const SAME_SELLER = '1611110003'; // another Sol Ring of the same seller
@@ -2533,7 +2672,9 @@ describe('Cardmarket Cart Saver', () => {
         mock.state.available.set(SOL_KINGDOM, mock.article(SOL_KINGDOM));
         mock.state.available.set(CHEAP, mock.article(CHEAP));
         mock.state.productMore = true;
+        mock.state.sellerNoField = true;
         let done = await runCheck();
+        mock.state.sellerNoField = false;
         assert.equal(done.counts.unsure, 1, `unsure: ${JSON.stringify(done.counts)}`);
         assert.equal((await items())[SOL_RING].status, 'missing');
         assert.equal((await items())[SOL_RING].lastCheck.ok, null);
@@ -2730,6 +2871,114 @@ describe('Cardmarket Cart Saver', () => {
     });
   });
 
+  describe('a small reminder that knows what you have seen', () => {
+    const DAY = 24 * 60 * 60 * 1000;
+    const pill = (target) => target.locator('cmcs-cart-saver .cmcs-pill');
+    let kept;
+    before(async () => {
+      kept = await storage();
+      await sw.evaluate(async (delayMs) => {
+        const { 'cmcs.items': items } = await chrome.storage.local.get('cmcs.items');
+        await chrome.storage.local.set({ 'cmcs.settings': { delayMs }, 'cmcs.job': null, 'cmcs.check': null, 'cmcs.pruned': null, 'cmcs.meta': {}, 'cmcs.items': {} });
+        return items;
+      }, DELAY_MS);
+      for (const id of [BOG, MAGE]) mock.state.available.set(id, mock.article(id));
+      mock.state.cart = new Map([[BOG, 2], [MAGE, 1]]);
+      await page.goto(`${CM}/en/Magic/ShoppingCart`);
+      await waitFor(async () => Object.values(await items()).filter((i) => i.status === 'in_cart').length === 2, 'saved');
+    });
+    after(async () => {
+      await sw.evaluate((all) => chrome.storage.local.set({ 'cmcs.items': all['cmcs.items'], 'cmcs.settings': all['cmcs.settings'], 'cmcs.pruned': null }), kept);
+    });
+
+    it('keeps to a small button on the cart page while all is well', async () => {
+      await page.goto(`${CM}/en/Magic/ShoppingCart`);
+      await waitFor(() => pill(page).isVisible(), 'pill');
+      assert.equal(await widget(page).count(), 0);
+      assert.match(await pill(page).innerText(), /3 opgeslagen/);
+    });
+
+    it('says in a pill what fell out; the cross keeps it away until something else falls out', async () => {
+      mock.state.cart = new Map([[MAGE, 1]]);
+      await page.goto(`${CM}/en/Magic`);
+      await waitFor(async () => /2 artikelen uit je mandje/.test(await pill(page).innerText().catch(() => '')), 'pill');
+      assert.equal(await widget(page).count(), 0, 'no big panel');
+      await shot(page, '36-reminder-pill');
+      await pill(page).getByRole('button', { name: 'Gezien, niet meer tonen' }).click();
+      await waitFor(async () => (await pill(page).count()) === 0, 'gone');
+      assert.ok((await items())[BOG].seenAt);
+      await page.goto(`${CM}/en/Magic`);
+      await page.waitForTimeout(1200);
+      assert.equal(await pill(page).count(), 0, 'and it stays away');
+      assert.equal(await sw.evaluate(() => chrome.action.getBadgeText({})), '2', 'the icon still counts');
+
+      mock.state.cart = new Map();
+      await page.goto(`${CM}/en/Magic`);
+      await waitFor(async () => /1 artikel uit je mandje/.test(await pill(page).innerText().catch(() => '')), 'only the new one');
+    });
+
+    it('opens on the page itself, and has been seen after a moment', async () => {
+      await pill(page).getByRole('button', { name: /Bekijk/ }).click();
+      await waitFor(() => widget(page).isVisible(), 'panel');
+      assert.ok(await widget(page).getByRole('button', { name: /^Zet 3 terug in je mandje/ }).isVisible(), 'everything can go back');
+      await waitFor(async () => (await items())[MAGE].seenAt, 'seen');
+      assert.ok(await widget(page).isVisible(), 'it stays open here');
+      await page.goto(`${CM}/en/Magic`);
+      await page.waitForTimeout(1200);
+      assert.equal(await widget(page).count() + (await pill(page).count()), 0, 'quiet on the next page');
+      await page.goto(`${CM}/en/Magic/ShoppingCart`);
+      await waitFor(async () => /3 uit je mandje/.test(await pill(page).innerText().catch(() => '')), 'folded on the cart page');
+    });
+
+    it('takes what you saw off the list after the days you chose, with a way back', async () => {
+      await page.waitForTimeout(1500); // the page has settled (its own cart reading)
+      const past = Date.now() - 8 * DAY;
+      await patchItems({ [BOG]: { seenAt: past }, [MAGE]: { seenAt: Date.now() - 2 * DAY } });
+      assert.equal(await sw.evaluate(() => self.cmcs.pruneStale()), 1);
+      assert.deepEqual(Object.keys(await items()), [MAGE]);
+      const popup = await context.newPage();
+      await popup.setViewportSize({ width: 400, height: 600 });
+      await popup.goto(`chrome-extension://${extensionId}/src/popup/popup.html`);
+      await waitFor(async () => /1 artikel uit de lijst gehaald/.test(await popup.locator('#pruned').innerText()), 'said so');
+      await shot(popup, '37-cleared-away');
+      await popup.locator('#pruned').getByRole('button', { name: 'Terughalen' }).click();
+      await waitFor(async () => (await items())[BOG], 'back');
+      assert.ok((await items())[BOG].seenAt > Date.now() - DAY, 'for another week');
+      await popup.close();
+    });
+
+    it('ignored: said when they leave, and counted again with one click', async () => {
+      await sw.evaluate((ids) => chrome.storage.session.set({ 'cmcs.notification.emptied-Magic': { url: 'https://www.cardmarket.com/en/Magic/ShoppingCart', articleIds: ids } }), [BOG]);
+      await sw.evaluate(() => self.cmcs.ignoreFromNotification('emptied-Magic'));
+      assert.equal((await items())[BOG].status, 'ignored', '"Ignore" on the notification');
+      const popup = await context.newPage();
+      await popup.setViewportSize({ width: 400, height: 600 });
+      await popup.goto(`chrome-extension://${extensionId}/src/popup/popup.html`);
+      await popup.locator('#tab-cart').click();
+      await popup.locator('#list .cmcs-link', { hasText: /^Toon$/ }).click();
+      assert.match(await popup.locator('#list').innerText(), /Na 7 dagen verdwijnen ze vanzelf/);
+      await popup.locator(`#list [data-article-id="${BOG}"]`).getByRole('button', { name: 'Weer meetellen' }).click();
+      await waitFor(async () => (await items())[BOG].status === 'missing', 'counts again');
+      await popup.close();
+    });
+
+    it('the settings choose: large, or nothing on the page', async () => {
+      const options = await context.newPage();
+      await options.goto(`chrome-extension://${extensionId}/src/options/options.html`);
+      await options.locator('#reminder [data-reminder="large"]').click();
+      await waitFor(async () => (await storage())['cmcs.settings'].reminder === 'large', 'saved');
+      await options.locator('#keepReadDays').selectOption('3');
+      await waitFor(async () => (await storage())['cmcs.settings'].keepReadDays === 3, 'saved too');
+      await patchItems({ [BOG]: { seenAt: null } });
+      await page.goto(`${CM}/en/Magic`);
+      await waitFor(() => widget(page).isVisible(), 'the whole panel');
+      await options.locator('#reminder [data-reminder="off"]').click();
+      await waitFor(async () => (await widget(page).count()) === 0, 'nothing');
+      assert.equal(await pill(page).count(), 0);
+      await options.close();
+    });
+  });
+
   it('a ZIP install has the fixed key: the same ID as the Chrome Web Store, no warning', async () => {
     const options = await context.newPage();
     await options.goto(`chrome-extension://${extensionId}/src/options/options.html`);
@@ -2752,7 +3001,7 @@ describe('Cardmarket Cart Saver', () => {
     await options.locator('#delay').dispatchEvent('change');
     await waitFor(async () => (await storage())['cmcs.settings'].delayMs === 2500, 'delay saved');
     await shot(options, '06-options');
-    await sw.evaluate((delayMs) => chrome.storage.local.set({ 'cmcs.settings': { delayMs } }), DELAY_MS);
+    await sw.evaluate((delayMs) => chrome.storage.local.set({ 'cmcs.settings': { delayMs, reminder: 'large' } }), DELAY_MS);
     await options.close();
   });
 

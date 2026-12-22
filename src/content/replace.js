@@ -116,7 +116,10 @@
    */
   async function use(original, offer) {
     const { reason, cost, available, shipping, ...article } = offer;
-    const wanted = Math.min(original.wantedAmount || original.amount || 1, available || Infinity);
+    const there = (await store.getItems())[offer.articleId];
+    // Copies of this very offer that are in the cart already stay, next to the replacement's.
+    const has = there && (there.status === store.STATUS.IN_CART || there.status === store.STATUS.PARTIAL) ? there.amount || 1 : 0;
+    const wanted = has + Math.min(original.wantedAmount || original.amount || 1, available || Infinity);
     await store.ensureItems([{ ...article, wantedAmount: wanted, amount: wanted, replaces: original.articleId }]);
     return CMCS.refill.start([offer.articleId]);
   }

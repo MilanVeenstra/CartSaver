@@ -3,8 +3,11 @@
  *
  * - On the cart page it lists saved articles that are no longer in the cart
  *   and offers to put them back.
- * - On other pages it only appears when the cart was (partly) emptied, while
- *   articles are being re-added, or right after that finished.
+ * - On other pages it only appears when articles fell out of the cart that you
+ *   have not seen yet, while articles are being re-added, or right after.
+ * - It keeps small: a pill you can open, or close (then it stays away until
+ *   something else falls out). The settings can make it open by itself ("large")
+ *   or keep it quiet ("off").
  *
  * Lives in a shadow root so the site's CSS and ours never mix.
  */
@@ -18,6 +21,8 @@
   const SUMMARY_TTL_MS = 10 * 60 * 1000;
   /** A result on the cart page counts as seen after this long (the page reloads sooner after a refill). */
   const RESULT_SEEN_MS = 5000;
+  /** Articles shown in the open panel this long count as seen. */
+  const SEEN_MS = 3000;
   /** Other tabs leave a fresh result this long to the tab that ran it (and its reloaded cart page). */
   const RESULT_OWNER_MS = 12000;
 
@@ -32,6 +37,9 @@
   let checkTimer = null;
   /** A one-off message (e.g. "favourite not on this page") until the user closes it. */
   let notice = null;
+  /** Opened on this page (by you, or because there was news): it stays open here until you close it. */
+  let openHere = false;
+  let seenTimer = null;
   /** The extension was updated or reloaded underneath this tab. */
   let orphaned = false;
   const deselected = new Set();
@@ -76,6 +84,14 @@
       background: var(--cmcs-bg); color: var(--cmcs-text); border: 1px solid var(--cmcs-border);
       box-shadow: var(--cmcs-shadow); cursor: pointer; font: inherit; font-weight: 600;
     }
+    .cmcs-pill--split { padding: 0; gap: 0; cursor: default; }
+    .cmcs-pill--split .cmcs-pill-open {
+      appearance: none; border: 0; background: none; color: inherit; font: inherit; font-weight: 600; cursor: pointer;
+      display: inline-flex; align-items: center; gap: 8px; padding: 8px 4px 8px 12px;
+    }
+    .cmcs-pill--split .cmcs-pill-open:hover span { text-decoration: underline; text-underline-offset: 2px; }
+    .cmcs-pill--split .cmcs-icon-btn { margin-right: 4px; }
+    .cmcs-hint { margin: 2px 0 6px; font-size: 12px; color: var(--cmcs-muted); }
     .cmcs-pill-count { color: var(--cmcs-red); font-weight: 800; }
     .cmcs-expiry { margin: 0; color: var(--cmcs-muted); font-size: 12px; }
     .cmcs-expiry--soon { color: var(--cmcs-red); font-weight: 700; }
@@ -380,9 +396,38 @@
     await refill(ids);
   }
 
+  /** Closing the reminder: you know. It comes back when something else falls out of the cart. */
   async function dismissReminder() {
-    const signature = store.missingSignature(state.items);
-    await store.updateMeta((meta) => ({ ...meta, dismissed: { ...(meta.dismissed || {}), '*': signature } }));
+    openHere = false;
+    await store.markSeen(store.unseen(state.items).map((item) => item.articleId));
+    render();
+  }
+
+  /** Open (or fold) the panel on this page. */
+  async function openPanel() {
+    openHere = true;
+    if (state.meta.collapsed) await setCollapsed(false);
+    render();
+  }
+  async function foldPanel() {
+    openHere = false;
+    await setCollapsed(true);
+    render();
+  }
+
+  /** What the open panel shows counts as seen after a few seconds in front of you. */
+  function noteSeen(name) {
+    clearTimeout(seenTimer);
+    // Opening by itself on every page ("large"), it is only seen once you close it or look at the cart.
+    const shown = name === 'cart' || (name === 'reminder' && openHere);
+    if (!shown || document.visibilityState !== 'visible') return;
+    const ids = Object.values(state.items)
+      .filter((item) => !item.seenAt && item.status !== store.STATUS.IN_CART && item.status !== store.STATUS.IGNORED)
+      .map((item) => item.articleId);
+    if (!ids.length) return;
+    seenTimer = setTimeout(() => {
+      if (document.visibilityState === 'visible') store.markSeen(ids);
+    }, SEEN_MS);
   }
 
   const setCollapsed = (collapsed) => store.updateMeta((meta) => ({ ...meta, collapsed }));
@@ -390,14 +435,14 @@
   const acknowledgeJob = () => store.updateJob((job) => (job ? { ...job, acknowledged: true } : undefined));
 
   /** A refill result that needs you: something did not go back, or it stopped with an error. */
-  const resultNeedsYou = (job) => (job.failed || 0) > 0 || Boolean(job.error && job.error !== 'cancelled');
+  const resultNeedsYou = (job) => ui.refillFailed(job) || Boolean(job.error && job.error !== 'cancelled');
   /** The last refill's result, while it is worth showing: not closed yet, and recent. */
   const freshResult = (job) => Boolean(job && job.finishedAt && !job.acknowledged && Date.now() - job.finishedAt < SUMMARY_TTL_MS);
   const resultText = (job) => ui.resultText(job);
   /** What did not make it: saved articles, and favourites (which are not on the list). */
   const failedOf = (job) =>
     Object.entries(job.results || {})
-      .filter(([, result]) => !result.ok)
+      .filter(([, result]) => !result.ok || result.short)
       .map(([id, result]) => ({ item: state.items[id] || state.favorites[id], result, favorite: !state.items[id] }))
       .filter(({ item }) => item);
 
@@ -487,6 +532,7 @@
   function shell({ title, onClose, onCollapse, footer, onCheck } = {}, ...body) {
     // The check "still for sale?": its progress or outcome on top, whatever the panel shows.
     const check = ui.checkBox(state.check, {
+      onHuman: () => CMCS.human.show(),
       onStop: () => CMCS.check.cancel(),
       onClose: () => store.updateCheck((c) => (c ? { ...c, acknowledged: true } : undefined)),
     });
@@ -566,7 +612,7 @@
     const pct = job.total ? Math.round((job.done / job.total) * 100) : 0;
     return shell(
       { title: t('refillRunningTitle') },
-      h('p', { class: 'cmcs-lead cmcs-muted' }, t('refillRunningLead')),
+      job.waiting === 'human' ? ui.humanNote(() => CMCS.human.show()) : h('p', { class: 'cmcs-lead cmcs-muted' }, t('refillRunningLead')),
       h('div', { class: 'cmcs-progress' }, h('div', { style: `width:${pct}%` })),
       h(
         'p',
@@ -610,7 +656,8 @@
               return ui.itemRow(favorite ? { ...item, status: 'offer' } : item, {
                 note: why ? why.text : null,
                 noteTitle: why ? why.raw : null,
-                actions: [ui.iconButton(favorite ? t('favRemove') : t('removeFromSaved'), 'close', remove)],
+                // Partly back in the cart: it stays on the list.
+                actions: result.ok ? [] : [ui.iconButton(favorite ? t('favRemove') : t('removeFromSaved'), 'close', remove)],
               });
             }),
           )
@@ -759,17 +806,30 @@
     ];
   };
 
-  function cartView(missing, unavailable, inCart, ignored, result) {
-    if (state.meta.collapsed) {
-      const attention = missing.length + unavailable.length;
-      return h(
-        'button',
-        { type: 'button', class: 'cmcs-pill', onclick: () => setCollapsed(false) },
-        ui.logo(16),
-        attention ? h('span', null, t('pillAttention', attention)) : t('pillSaved', inCart.length),
-      );
-    }
+  /** The folded panel on the cart page. */
+  function cartPill(missing, unavailable, inCart) {
+    const attention = store.copiesToReturn(missing) + unavailable.length;
+    const saved = store.copiesInCart(inCart);
+    return h(
+      'button',
+      { type: 'button', class: 'cmcs-pill', onclick: openPanel },
+      ui.logo(16),
+      h('span', null, attention ? t('pillAttention', attention) : saved ? t('pillSaved', saved) : 'Cart Saver'),
+    );
+  }
 
+  /** "3 out of your cart · View", with a cross: seen. */
+  function reminderPill(fresh) {
+    const copies = store.copiesToReturn(fresh);
+    return h(
+      'div',
+      { class: 'cmcs-pill cmcs-pill--split', role: 'status' },
+      h('button', { type: 'button', class: 'cmcs-pill-open', onclick: openPanel }, ui.logo(16), h('span', null, CMCS.tn('pillOut', copies, String(copies)))),
+      ui.iconButton(t('pillClose'), 'close', dismissReminder),
+    );
+  }
+
+  function cartView(missing, unavailable, inCart, ignored, result) {
     const selected = missing.filter((item) => !deselected.has(item.articleId));
     const multiGame = new Set([...missing, ...unavailable, ...ignored].map((item) => item.game)).size > 1;
     const sellers = (list) => new Set(list.map((item) => item.seller || '—')).size;
@@ -871,7 +931,7 @@
         });
       const groups = store.groupBy([...missing].sort(bySellerName), (item) => item.seller || '—');
       body.push(
-        ui.sectionHead(t('groupMissing', missing.length), [
+        ui.sectionHead(t('groupMissing', store.copiesToReturn(missing)), [
           ui.sectionLink(allSelected ? t('selectNone') : t('selectAll'), () => {
             missing.forEach((item) => (allSelected ? deselected.add(item.articleId) : deselected.delete(item.articleId)));
             render();
@@ -901,6 +961,7 @@
             render();
           }, { 'aria-expanded': String(showIgnored) }),
         ]),
+        showIgnored ? ignoredHint() : null,
         showIgnored
           ? h(
               'div',
@@ -909,6 +970,7 @@
                 ui.itemRow(item, {
                   withGame: multiGame,
                   href: cm.offerUrl(item) || item.productUrl,
+                  below: h('button', { type: 'button', class: 'cmcs-link', onclick: () => store.unignoreItems([item.articleId]) }, t('unignore')),
                   actions: [
                     ui.iconButton(t('refillOne'), 'cart', () => refill([item.articleId])),
                     ui.iconButton(t('removeFromSaved'), 'close', () => removeItems([item.articleId])),
@@ -947,7 +1009,13 @@
             : null,
         )
       : null;
-    return shell({ onCollapse: () => setCollapsed(true), onCheck: checkable() ? startCheck : null, footer }, body);
+    return shell({ onCollapse: foldPanel, onCheck: checkable() ? startCheck : null, footer }, body);
+  }
+
+  /** Ignored articles leave by themselves: after how long. */
+  function ignoredHint() {
+    const days = state.settings.keepReadDays || store.IGNORED_KEEP_DAYS;
+    return h('p', { class: 'cmcs-hint' }, CMCS.tn('ignoredLeave', days, String(days)));
   }
 
   /** Saved lists on the cart page: save the current list under a name, or put a saved one back. */
@@ -1157,6 +1225,10 @@
     const ignored = forGame.filter((item) => item.status === STATUS.IGNORED);
     const otherAccount = meta.account && meta.accountMismatch && cm.readUsername(document) === meta.accountMismatch;
 
+    /** Fell out, and you have not seen it yet. */
+    const unseen = store.unseen(items);
+    const check = ui.checkBox(state.check);
+
     missing.sort(bySellerName);
     unavailable.sort(bySellerName);
     ignored.sort(bySellerName);
@@ -1180,14 +1252,13 @@
     } else if (otherAccount) {
       [view, name] = [accountView(meta.account, meta.accountMismatch), 'account'];
     } else if (loc.isCart && (forGame.length || (state.carts || []).length || !settings.autoTrack)) {
-      [view, name] = [cartView(missing, unavailable, inCart, ignored, banner), 'cart'];
-    } else if (
-      !loc.isCart &&
-      missing.length &&
-      settings.showReminder &&
-      (meta.dismissed || {})['*'] !== store.missingSignature(items)
-    ) {
-      [view, name] = [reminderView(missing), 'reminder'];
+      // Open by itself only with something to tell; and then it stays open on this page.
+      const news = Boolean(banner || strip || listForm || replacing || check || !forGame.length) || (settings.reminder !== 'off' && unseen.length > 0);
+      const open = !meta.collapsed && (openHere || settings.reminder === 'large' || news);
+      if (open) openHere = true;
+      [view, name] = open ? [cartView(missing, unavailable, inCart, ignored, banner), 'cart'] : [cartPill(missing, unavailable, inCart), 'pill'];
+    } else if (!loc.isCart && missing.length && (openHere || (settings.reminder !== 'off' && unseen.length))) {
+      [view, name] = openHere || settings.reminder === 'large' ? [reminderView(missing), 'reminder'] : [reminderPill(unseen), 'pill'];
     } else if (strip) {
       // The view just went away (the last article removed): keep the message and its undo.
       [view, name] = [shell({ onClose: () => { strip = null; render(); } }), 'strip'];
@@ -1219,6 +1290,8 @@
       }
     }
 
+    noteSeen(name);
+
     // The countdown to the emptied cart moves on by itself.
     clearTimeout(clockTimer);
     if (view && typeof meta.cartExpiry === 'number' && meta.cartExpiry > Date.now()) clockTimer = setTimeout(render, 60 * 1000);
@@ -1238,6 +1311,12 @@
       }, 5000);
     }
   }
+
+  // Back in front of you: what the panel shows can be seen again.
+  document.addEventListener('visibilitychange', () => {
+    const view = panel && panel.firstElementChild;
+    if (view) noteSeen(view.dataset.view);
+  });
 
   CMCS.widget = { mount, refresh, showNotice };
 })(globalThis);

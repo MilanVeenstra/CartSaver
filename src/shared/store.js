@@ -48,6 +48,10 @@
     psa: 'cmcs.psa',
     /** The last check whether saved articles are still for sale (progress, then the outcome). */
     check: 'cmcs.check',
+    /** What the clean-up took off the list, until you have seen it: { count, at, items }. */
+    pruned: 'cmcs.pruned',
+    /** Cloudflare's "are you human?" window, while one is open (see src/content/human.js). */
+    challenge: 'cmcs.challenge',
   };
 
   /** Saved lists; at this many, saving another is refused (never an old one dropped silently). */
@@ -76,8 +80,13 @@
   const DEFAULT_SETTINGS = {
     /** Save every article that shows up in the cart automatically. */
     autoTrack: true,
-    /** Show the on-page reminder when saved articles fell out of the cart. */
-    showReminder: true,
+    /**
+     * How a Cardmarket page says that saved articles fell out of the cart:
+     * 'small' (a pill in the corner), 'large' (the whole panel) or 'off'.
+     */
+    reminder: 'small',
+    /** Days after you have seen it that an article out of the cart leaves the list (0: never). */
+    keepReadDays: 7,
     /** Pause between two add-to-cart requests (a random 0–400 ms is added). */
     delayMs: 1200,
     /** Desktop notifications: the cart was emptied while you looked elsewhere, or is about to be. */
@@ -114,7 +123,10 @@
   /** Cardmarket's condition ids (1 = Mint … 7 = Poor). */
   const CONDITION_CODES = [null, 'MT', 'NM', 'EX', 'GD', 'LP', 'PL', 'PO'];
 
-  /** Unavailable and ignored articles leave the list on their own after this long. */
+  /** Unavailable and ignored articles leave the list on their own after this long, seen or not. */
+  const IGNORED_KEEP_DAYS = 30;
+  /** Of what left the list by itself, this many can be brought back. */
+  const MAX_PRUNED = 200;
   const UNAVAILABLE_KEEP_MS = 30 * 24 * 60 * 60 * 1000;
 
   /**
@@ -241,6 +253,8 @@
         missingSince: null,
         missingReason: null,
         ignoredAt: null,
+        // Still partly in the cart, with the same copies: what you saw before still counts.
+        seenAt: prev && prev.status === STATUS.PARTIAL && cartItem.amount < wantedAmount && cartItem.amount === prev.amount ? prev.seenAt || null : null,
         lastAttempt: (prev && prev.lastAttempt) || null,
       };
     }
@@ -258,7 +272,7 @@
             : sellersInCart.has(sellerKey(item))
               ? REASON.SINGLE
               : REASON.SELLER;
-          next[id] = { ...item, status: STATUS.MISSING, missingSince: opts.now, missingReason };
+          next[id] = { ...item, status: STATUS.MISSING, missingSince: opts.now, missingReason, seenAt: null };
           newlyMissing.push(id);
         }
       }
@@ -315,10 +329,10 @@
   /**
    * What a check "still for sale?" looks at: saved articles out of the cart and
    * favourites that are not saved articles, together, the longest unchecked
-   * first (saved articles first among equals). Over a few rounds every one of
-   * them gets its turn, also with more than one round's worth.
+   * first (saved articles first among equals): a check that was stopped goes
+   * on where it was. With `scope` 'favorites': only what is starred.
    */
-  function checkTargets(items, favorites, max = 30) {
+  function checkTargets(items, favorites, max = Infinity, scope = null) {
     const last = (a) => (a.lastCheck && a.lastCheck.at) || 0;
     const saved = Object.values(items || {})
       .filter((item) => item.status === STATUS.MISSING || item.status === STATUS.UNAVAILABLE)
@@ -332,15 +346,26 @@
         return fav && fav.articleId && (!item || item.status === STATUS.IGNORED);
       })
       .map((article) => ({ kind: 'favorite', article }));
-    return [...saved, ...favs].sort((a, b) => last(a.article) - last(b.article)).slice(0, max);
+    return [...saved, ...favs]
+      .filter(({ article }) => scope !== 'favorites' || (favorites || {})[article.articleId])
+      .sort((a, b) => last(a.article) - last(b.article))
+      .slice(0, max);
   }
 
-  /** A stable signature of the missing set, used to remember a dismissed reminder. */
-  function missingSignature(items, game) {
-    return refillCandidates(items, { game })
-      .map((item) => item.articleId)
-      .sort()
-      .join(',');
+  /** Out of the cart (fully or partly) and not seen by you yet: what a reminder is for. */
+  const unseen = (items) => refillCandidates(items).filter((item) => !item.seenAt);
+  /** Statuses you can have "seen": something is not in the cart (any more). */
+  const seeable = (item) => item.status === STATUS.MISSING || item.status === STATUS.PARTIAL || item.status === STATUS.UNAVAILABLE;
+
+  /**
+   * When a seen (or ignored) article leaves the list by itself, or null.
+   * Trying to put it back starts the days over.
+   */
+  function leavesAt(item, keepDays) {
+    if (!(keepDays > 0) || !item) return null;
+    const since = item.status === STATUS.IGNORED ? item.ignoredAt : seeable(item) ? item.seenAt : null;
+    if (!since) return null;
+    return Math.max(since, (item.lastAttempt && item.lastAttempt.at) || 0) + keepDays * 24 * 60 * 60 * 1000;
   }
 
   const FAVORITE_FIELDS = [
@@ -579,7 +604,9 @@
     copiesToReturn,
     copiesInCart,
     refillCandidates,
-    missingSignature,
+    unseen,
+    IGNORED_KEEP_DAYS,
+    leavesAt,
     newJob,
     isJobActive,
     isJobInterrupted,
@@ -602,7 +629,9 @@
     updateItems: (fn) => update(KEYS.items, {}, fn),
 
     async getSettings() {
-      return { ...DEFAULT_SETTINGS, ...(await get(KEYS.settings, {})) };
+      const { showReminder, ...saved } = await get(KEYS.settings, {});
+      // Before 1.7 the reminder was only on or off.
+      return { ...DEFAULT_SETTINGS, ...(showReminder === false ? { reminder: 'off' } : {}), ...saved };
     },
     async saveSettings(patch) {
       return update(KEYS.settings, {}, (current) => ({ ...current, ...patch }));
@@ -612,6 +641,31 @@
     updateMeta: (fn) => update(KEYS.meta, {}, fn),
 
     getJob: () => get(KEYS.job, null),
+
+    getPruned: () => get(KEYS.pruned, null),
+    /** Taken off the list by itself: remembered (the last 200), so it can come back. */
+    notePruned: (removed, now = Date.now()) =>
+      update(KEYS.pruned, null, (pruned) => ({
+        count: ((pruned && pruned.count) || 0) + removed.length,
+        at: now,
+        items: [...((pruned && pruned.items) || []), ...removed].slice(-MAX_PRUNED),
+      })),
+    clearPruned: () => update(KEYS.pruned, null, () => null),
+    /** Put those back on the list; the days start over. */
+    async restorePruned(now = Date.now()) {
+      const pruned = await store.getPruned();
+      const list = ((pruned && pruned.items) || []).map((item) => ({
+        ...item,
+        ...(item.status === STATUS.IGNORED ? { ignoredAt: now } : { seenAt: now }),
+        missingSince: now,
+      }));
+      if (list.length) await store.restoreItems(list);
+      await store.clearPruned();
+      return list.length;
+    },
+
+    getChallenge: () => get(KEYS.challenge, null),
+    updateChallenge: (fn) => update(KEYS.challenge, null, fn),
 
     getCheck: () => get(KEYS.check, null),
     setCheck: (check) => set(KEYS.check, check),
@@ -680,8 +734,10 @@
 
     /**
      * Make sure articles exist as saved cart items so a refill job can add
-     * them (favourites, a saved cart). Articles already (partly) in the cart
-     * are left alone; others become "missing" with the wanted amount.
+     * them (favourites, a saved list, a replacement). Others than those in the
+     * cart become "missing" with the wanted amount. A list that asks for more
+     * copies than are in the cart (or than were wanted before) raises the
+     * wanted amount, so the rest goes in too.
      * Favourites are added once (amount 1) and flagged, so a failed add can
      * drop them again instead of cluttering the cart list.
      */
@@ -691,17 +747,31 @@
         const now = Date.now();
         for (const source of articles) {
           const prev = next[source.articleId];
-          if (prev && (prev.status === STATUS.IN_CART || prev.status === STATUS.PARTIAL)) continue;
-          const { favoritedAt, lastSeenAt, unavailable, unavailableMessage, available, ...article } = source;
           const wanted = viaFavorite ? 1 : source.wantedAmount || source.amount || 1;
+          const before = prev ? prev.wantedAmount || prev.amount || 1 : 0;
+          if (prev && (prev.status === STATUS.IN_CART || prev.status === STATUS.PARTIAL)) {
+            if (viaFavorite || wanted <= before) continue;
+            next[source.articleId] = {
+              ...prev,
+              wantedAmount: wanted,
+              status: (prev.amount || 1) < wanted ? STATUS.PARTIAL : STATUS.IN_CART,
+              seenAt: now,
+              ...(source.replaces ? { replaces: source.replaces } : {}),
+            };
+            continue;
+          }
+          const { favoritedAt, lastSeenAt, unavailable, unavailableMessage, available, ...article } = source;
           next[source.articleId] = {
             ...article,
             ...(prev || {}),
+            ...(source.replaces ? { replaces: source.replaces } : {}),
             amount: (prev && prev.amount) || wanted,
-            wantedAmount: (prev && prev.wantedAmount) || wanted,
+            wantedAmount: viaFavorite ? before || wanted : Math.max(before, wanted),
             status: STATUS.MISSING,
             missingReason: null,
             ignoredAt: null,
+            // You are putting it back yourself: no reminder needed.
+            seenAt: now,
             viaFavorite: prev ? Boolean(prev.viaFavorite) : viaFavorite,
             firstSavedAt: (prev && prev.firstSavedAt) || now,
             missingSince: now,
@@ -755,7 +825,7 @@
           const item = items[id];
           if (!item) continue;
           if (item.status === STATUS.PARTIAL) {
-            next[id] = { ...item, status: STATUS.IN_CART, wantedAmount: item.amount || 1 };
+            next[id] = { ...item, status: STATUS.IN_CART, wantedAmount: item.amount || 1, seenAt: null };
           } else if (item.status === STATUS.MISSING || item.status === STATUS.UNAVAILABLE) {
             next[id] = { ...item, status: STATUS.IGNORED, ignoredAt: now };
           } else continue;
@@ -782,6 +852,71 @@
         }
         return changed ? next : undefined;
       });
+    },
+
+    /** Count ignored articles again: they can go back once more. */
+    async unignoreItems(articleIds, now = Date.now()) {
+      const ids = new Set(articleIds);
+      return update(KEYS.items, {}, (items) => {
+        const next = { ...items };
+        let changed = false;
+        for (const id of ids) {
+          if (!items[id] || items[id].status !== STATUS.IGNORED) continue;
+          next[id] = { ...items[id], status: STATUS.MISSING, ignoredAt: null, seenAt: now };
+          changed = true;
+        }
+        return changed ? next : undefined;
+      });
+    },
+
+    /**
+     * You have seen that these are not in the cart: no more reminders about
+     * them, and after some days they leave the list (see expireSeen).
+     */
+    async markSeen(articleIds, now = Date.now()) {
+      const ids = new Set(articleIds);
+      return update(KEYS.items, {}, (items) => {
+        const next = { ...items };
+        let changed = false;
+        for (const id of ids) {
+          if (!items[id] || items[id].seenAt || !seeable(items[id])) continue;
+          next[id] = { ...items[id], seenAt: now };
+          changed = true;
+        }
+        return changed ? next : undefined;
+      });
+    },
+
+    /**
+     * Take what you saw (or ignored) long enough ago off the list; what is
+     * partly in the cart stays, with the copies that are there as what you
+     * want. Also what was sold or ignored a month ago, seen or not. Nothing a
+     * refill is working on. Resolves to the articles taken off.
+     */
+    async expireSeen(now = Date.now()) {
+      const [{ keepReadDays }, job] = await Promise.all([store.getSettings(), store.getJob()]);
+      const busy = new Set(isJobActive(job, now) ? job.articleIds || [] : []);
+      const removed = [];
+      await update(KEYS.items, {}, (items) => {
+        const stale = new Set(staleIds(items, now));
+        const next = { ...items };
+        let changed = false;
+        for (const [id, item] of Object.entries(items)) {
+          if (busy.has(id)) continue;
+          const at = leavesAt(item, keepReadDays);
+          const due = at != null && at <= now;
+          if (due && item.status === STATUS.PARTIAL) {
+            next[id] = { ...item, status: STATUS.IN_CART, wantedAmount: item.amount || 1, seenAt: null };
+            changed = true;
+          } else if (due || stale.has(id)) {
+            delete next[id];
+            removed.push(item);
+            changed = true;
+          }
+        }
+        return changed ? next : undefined;
+      });
+      return removed;
     },
 
     /** Remove items and hand them back, so the removal can be undone. */
@@ -838,7 +973,7 @@
     /** The articles as a saved list keeps them: what they are, not how they are doing now. */
     savedCopies(articles) {
       return articles.map((item) => {
-        const { status, missingSince, missingReason, lastAttempt, priceChange, priceHistory, viaFavorite, thumb, thumbTriedAt, ...rest } = item;
+        const { status, missingSince, missingReason, seenAt, ignoredAt, lastCheck, lastAttempt, priceChange, priceHistory, viaFavorite, thumb, thumbTriedAt, ...rest } = item;
         return { ...rest, wantedAmount: item.wantedAmount || item.amount || 1 };
       });
     },

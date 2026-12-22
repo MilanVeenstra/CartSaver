@@ -50,7 +50,7 @@
     }
     if (message.type === 'cmcs.check') {
       // "Are my articles still for sale?" from the popup: this tab looks them up.
-      CMCS.check.start().then(sendResponse, (err) => sendResponse({ ok: false, error: err.message }));
+      CMCS.check.start({ scope: message.scope || null }).then(sendResponse, (err) => sendResponse({ ok: false, error: err.message }));
       return true;
     }
     if (message.type === 'cmcs.sync') {
@@ -127,7 +127,7 @@
     const fellOut = result ? result.newlyMissing.filter((id) => !forget.includes(id)) : [];
     if (fellOut.length && document.visibilityState !== 'visible') {
       chrome.runtime
-        .sendMessage({ type: 'cmcs.notify', kind: 'emptied', count: fellOut.length, lang: loc.lang, game: loc.game })
+        .sendMessage({ type: 'cmcs.notify', kind: 'emptied', count: fellOut.length, articleIds: fellOut, lang: loc.lang, game: loc.game })
         .catch(() => {});
     }
     return result;
@@ -297,7 +297,7 @@
       const rows = new Map();
       document.querySelectorAll('tr[data-article-id]').forEach((tr) => {
         const id = tr.getAttribute('data-article-id');
-        if (!rows.has(id)) rows.set(id, parseInt(tr.getAttribute('data-amount'), 10) || 1);
+        if (!rows.has(id)) rows.set(id, cm.rowAmount(tr));
       });
       return rows;
     };
@@ -379,6 +379,7 @@
     });
   }
 
+  await safely('security check', () => CMCS.human.report());
   await safely('removal watch', () => watchSiteRemovals());
   await safely('panel', () => CMCS.widget.mount(loc));
 

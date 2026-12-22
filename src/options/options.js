@@ -15,9 +15,17 @@
 
   // --- Settings --------------------------------------------------------------
 
+  // After how many days what you have seen leaves the list (0: only sold and ignored, after a month).
+  const KEEP_DAYS = [1, 3, 7, 14, 30];
+  $('keepReadDays').append(
+    ...KEEP_DAYS.map((days) => new Option(CMCS.tn('keepDays', days, String(days)), String(days))),
+    new Option(t('keepAlways'), '0'),
+  );
+
   function fillForm(settings) {
     $('autoTrack').checked = settings.autoTrack;
-    $('showReminder').checked = settings.showReminder;
+    for (const button of $('reminder').querySelectorAll('[data-reminder]')) button.setAttribute('aria-pressed', String(button.dataset.reminder === settings.reminder));
+    $('keepReadDays').value = String(settings.keepReadDays);
     $('notify').checked = settings.notify;
     $('awayChecks').checked = settings.awayChecks;
     $('priceTrend').checked = settings.priceTrend;
@@ -50,7 +58,13 @@
   CMCS.i18n.onChange((lang) => (lang === shownLang ? paintLanguage() : location.reload()));
 
   $('autoTrack').addEventListener('change', (e) => save({ autoTrack: e.target.checked }));
-  $('showReminder').addEventListener('change', (e) => save({ showReminder: e.target.checked }));
+  $('reminder').addEventListener('click', async (event) => {
+    const button = event.target.closest('[data-reminder]');
+    if (!button) return;
+    await save({ reminder: button.dataset.reminder });
+    fillForm(await store.getSettings());
+  });
+  $('keepReadDays').addEventListener('change', (e) => save({ keepReadDays: Number(e.target.value) }));
   $('notify').addEventListener('change', (e) => save({ notify: e.target.checked }));
   $('awayChecks').addEventListener('change', (e) => save({ awayChecks: e.target.checked }));
 
@@ -103,6 +117,34 @@
   const unpacked = Boolean(install && install.installType === 'development');
   const fixedId = Boolean(chrome.runtime.getManifest().key);
 
+  const OS_NAMES = { win: 'Windows', mac: 'Mac', linux: 'Linux', cros: 'ChromeOS', android: 'Android', openbsd: 'OpenBSD' };
+  const platform = chrome.runtime.getPlatformInfo ? await chrome.runtime.getPlatformInfo().catch(() => null) : null;
+
+  /** Which browsers take part, and when each last sent something. Alone: what to look at. */
+  function renderSyncDevices(on, status) {
+    const own = chrome.runtime.getManifest().version;
+    const others = (on && status && status.devices) || [];
+    const name = (os) => OS_NAMES[os] || t('syncDeviceOther');
+    const line = (...parts) => ui.h('li', null, parts.filter(Boolean).join(' · '));
+    $('syncDevices').hidden = !on || !status;
+    $('syncDevices').replaceChildren(
+      ...(on && status
+        ? [
+            line(name(platform && platform.os), t('syncDeviceHere')),
+            ...others.map((device) =>
+              line(
+                name(device.os),
+                t('syncDeviceLast', new Date(device.at).toLocaleString(CMCS.locale(), { dateStyle: 'short', timeStyle: 'short' })),
+                device.version && device.version !== own ? t('syncDeviceVersion', device.version) : null,
+              ),
+            ),
+          ]
+        : []),
+    );
+    $('syncAlone').hidden = !on || !status || others.length > 0;
+    $('syncAlone').textContent = t('syncAlone');
+  }
+
   async function renderSyncStatus() {
     const current = await store.getSettings();
     $('syncBox').hidden = !current.cloudSync;
@@ -118,6 +160,7 @@
         ].join(' · ')
       : '';
     $('syncDiag').title = id;
+    renderSyncDevices(current.cloudSync, status);
     $('syncWarn').hidden = !current.cloudSync || !unpacked || fixedId;
     $('syncWarn').textContent = t('syncIdWarning');
     if (!current.cloudSync || !status) {

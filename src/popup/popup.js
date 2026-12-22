@@ -40,6 +40,11 @@
   let carts = [];
   let job = null;
   let check = null;
+  /** What the clean-up took off the list: { count, at, items }. */
+  let pruned = null;
+  let seenTimer = null;
+  /** The Cart tab open this long: what it lists counts as seen. */
+  const SEEN_MS = 2000;
   let checkTimer = null;
   let meta = {};
   /** The game picked in the header; ALL shows every game together (one cart on Cardmarket). */
@@ -63,6 +68,8 @@
   let openId = null;
   /** The "Ignored" list is folded until you open it. */
   let showIgnored = false;
+  /** Ignored articles leave the list after this many days. */
+  let leaveDays = store.IGNORED_KEEP_DAYS;
   let notice = null;
   let query = '';
   /** The saved list that is unfolded, and the one being renamed. */
@@ -82,7 +89,9 @@
     activeTab && activeTab.url && activeTab.url.startsWith(cm.ORIGIN) ? cm.parseLocation(activeTab.url) : null;
   const onCardmarket = Boolean(tabLoc && tabLoc.lang && tabLoc.game);
 
-  $('check-now').addEventListener('click', () => startCheck());
+  // In the Favourites tab: the favourites only.
+  const checkScope = () => (tab === 'fav' ? 'favorites' : null);
+  $('check-now').addEventListener('click', () => startCheck(checkScope()));
   $('options').addEventListener('click', (event) => {
     event.preventDefault();
     chrome.runtime.openOptionsPage();
@@ -268,33 +277,37 @@
    * A Cardmarket tab looks them up (that is where the pages can be read): this
    * one, another open one, or else the cart page, opened for it.
    */
-  async function startCheck() {
-    if (!store.checkTargets(items, favorites).length) return showToast(t('checkNothing'));
+  async function startCheck(scope = null) {
+    if (!store.checkTargets(items, favorites, Infinity, scope).length) return showToast(t('checkNothing'));
     if (store.isJobActive(job)) return showToast(t('errorBusy'));
     if (ui.checkActive(check)) return showToast(t('errorChecking'));
     const tabs = onCardmarket ? [activeTab] : await chrome.tabs.query({ url: 'https://www.cardmarket.com/*' }).catch(() => []);
     for (const tab of tabs) {
       try {
-        const reply = await chrome.tabs.sendMessage(tab.id, { type: 'cmcs.check' });
+        const reply = await chrome.tabs.sendMessage(tab.id, { type: 'cmcs.check', scope });
         if (reply && reply.ok) return;
         if (reply && reply.error) return showToast(reply.error === 'busy' ? t('errorBusy') : reply.error === 'checking' ? t('errorChecking') : t('errorUnknown'));
       } catch {
         // No content script in that tab (opened before the extension loaded): the next one.
       }
     }
-    await store.setCheck({ state: 'pending', at: Date.now(), heartbeatAt: Date.now() });
+    await store.setCheck({ state: 'pending', scope, at: Date.now(), heartbeatAt: Date.now() });
     const first = Object.values(items)[0] || Object.values(favorites)[0] || {};
     await openUrl(cm.cartUrl(langFor([first]), first.game || (tabLoc && tabLoc.game) || 'Magic'));
   }
 
+  /** The window with Cloudflare's check to the front. */
+  const showHuman = () => chrome.runtime.sendMessage({ type: 'cmcs.challengeShow' }).catch(() => {});
+
   function renderCheck() {
     const box = ui.checkBox(check, {
+      onHuman: showHuman,
       onStop: () => store.cancelCheck(),
       onClose: () => store.updateCheck((c) => (c ? { ...c, acknowledged: true } : undefined)),
     });
     $('check').replaceChildren(...(box ? [box] : []));
     const active = check && (check.state === 'running' || check.state === 'pending') && box;
-    $('check-now').hidden = !store.checkTargets(items, favorites).length;
+    $('check-now').hidden = tab === 'carts' || !store.checkTargets(items, favorites, Infinity, checkScope()).length;
     $('check-now').disabled = Boolean(active);
     // A round whose tab went away stops saying so after two quiet minutes: draw again then.
     clearTimeout(checkTimer);
@@ -350,6 +363,12 @@
   async function unstar(fav) {
     const taken = await store.takeFavorites([fav.articleId]);
     if (taken.length) showToast(t('favRemoved', fav.name), { label: t('undo'), onClick: () => store.restoreFavorites(taken) });
+  }
+
+  /** Every sold favourite off the list, with a way back. */
+  async function clearSoldFavorites(list) {
+    const taken = await store.takeFavorites(list.map((fav) => fav.articleId));
+    if (taken.length) showToast(CMCS.tn('favCleared', taken.length, String(taken.length)), { label: t('undo'), onClick: () => store.restoreFavorites(taken) });
   }
 
   /** Put a saved cart back: its articles join the list and go back into the cart. */
@@ -418,7 +437,7 @@
     const box = $('job');
     const active = store.isJobActive(job);
     const fresh = Boolean(job && job.finishedAt && !job.acknowledged && Date.now() - job.finishedAt < 10 * 60 * 1000);
-    const needsYou = job && ((job.failed || 0) > 0 || (job.error && job.error !== 'cancelled'));
+    const needsYou = job && (ui.refillFailed(job) || (job.error && job.error !== 'cancelled'));
     if (fresh && !needsYou && shownJobId !== job.id && !seenBefore(job.id)) {
       shownJobId = job.id;
       try {
@@ -453,7 +472,7 @@
       const total = job.total || job.articleIds.length;
       const pct = total ? Math.round((job.done / total) * 100) : 0;
       box.replaceChildren(
-        h('p', null, job.state === 'pending' ? t('refillWaiting') : t('refillRunningLead')),
+        job.waiting === 'human' ? ui.humanNote(showHuman) : h('p', null, job.state === 'pending' ? t('refillWaiting') : t('refillRunningLead')),
         h('div', { class: 'cmcs-progress' }, h('div', { style: `width:${pct}%` })),
         h(
           'div',
@@ -648,15 +667,17 @@
     }
     $('notice').hidden = !notice;
     $('notice').textContent = notice || '';
-    // Sold articles the daily clean-up took off the list: said once.
-    const pruned = meta.pruned && meta.pruned.count;
-    $('pruned').hidden = !pruned;
+    // What the clean-up took off the list: said once, and it can come back.
+    const count = pruned && pruned.count;
+    $('pruned').hidden = !count;
     $('pruned').replaceChildren(
-      ...(pruned
+      ...(count
         ? [
-            CMCS.tn('prunedNote', pruned, String(pruned)),
+            CMCS.tn('prunedNote', count, String(count)),
             ' ',
-            h('button', { type: 'button', class: 'cmcs-link', onclick: () => store.updateMeta((m) => ({ ...m, pruned: null })) }, t('ok')),
+            h('button', { type: 'button', class: 'cmcs-link', onclick: () => store.restorePruned() }, t('prunedRestore')),
+            ' ',
+            h('button', { type: 'button', class: 'cmcs-link', onclick: () => store.clearPruned() }, t('ok')),
           ]
         : []),
     );
@@ -792,6 +813,7 @@
       ui.itemRow(item, {
         withGame: multiGame,
         href: cm.offerUrl(item) || item.productUrl,
+        below: h('button', { type: 'button', class: 'cmcs-link', onclick: () => store.unignoreItems([item.articleId]) }, t('unignore')),
         actions: [
           ui.iconButton(t('refillOne'), 'cart', () => refill([item])),
           ui.iconButton(t('removeFromSaved'), 'close', () => removeItems([item])),
@@ -872,6 +894,7 @@
             render();
           }, { 'aria-expanded': String(showIgnored) }),
         ]),
+        showIgnored ? h('p', { class: 'row-hint' }, CMCS.tn('ignoredLeave', leaveDays, String(leaveDays))) : null,
         showIgnored ? [...ignored].sort(bySellerName).map(ignoredRow) : null,
       );
     }
@@ -937,19 +960,29 @@
     ]
       .filter(Boolean)
       .join(' · ');
+    const checkable = store.checkTargets(items, favorites, Infinity, 'favorites').length > 0;
     const head = visible.length
       ? ui.sectionHead(headText, [
-          ticked.length ? ui.sectionLink(t('listsSaveOpen'), openListForm) : null,
+          ticked.length ? ui.sectionLink(t('listsSaveOpen'), openListForm) : checkable ? ui.sectionLink(t('checkShort'), () => startCheck('favorites'), { title: t('favCheckNow'), disabled: ui.checkActive(check) }) : null,
           ui.sectionLink(allTicked ? t('selectNone') : t('selectAll'), () => {
             visible.forEach((fav) => (allTicked ? favSelected.delete(fav.articleId) : favSelected.add(fav.articleId)));
             render();
           }),
         ])
       : null;
+    // Sold ones together at the bottom, to clear away in one go.
+    const soldOnes = visible.filter(soldFav);
+    const forSale = visible.filter((fav) => !soldFav(fav));
+    const soldHead = soldOnes.length
+      ? ui.sectionHead(t('groupUnavailable', soldOnes.length), [ui.sectionLink(t('clearUnavailable'), () => clearSoldFavorites(soldOnes))])
+      : null;
     $('fav-list').replaceChildren(
       ...(all.length && !visible.length
         ? [h('p', { class: 'cmcs-muted' }, t('favNoMatches'))]
-        : [head, ...visible.map((fav) => {
+        : [head, ...forSale.map(favRow), soldHead, ...soldOnes.map(favRow)].filter(Boolean)),
+    );
+
+    function favRow(fav) {
             const inCart = inCartFav(fav);
             const sold = soldFav(fav);
             const offer = cm.offerUrl(fav);
@@ -958,7 +991,10 @@
               multiGame ? store.gameName(fav.game) : null,
               fav.seller,
               fav.available ? t('favAvailable', fav.available) : null,
-              t('favSavedOn', formatDate(fav.favoritedAt)),
+              // When it was last seen on sale says more than when it was starred.
+              fav.lastCheck && fav.lastCheck.at && !sold
+                ? t(fav.lastCheck.ok ? 'favForSaleOn' : 'favUnsureOn', formatDate(fav.lastCheck.at))
+                : t('favSavedOn', formatDate(fav.favoritedAt)),
             ]
               .filter(Boolean)
               .join(' · ');
@@ -1000,8 +1036,7 @@
                 ui.iconButton(t('favRemove'), 'starFilled', () => unstar(fav), 'cmcs-icon-btn--star'),
               ].filter(Boolean),
             });
-          })].filter(Boolean)),
-    );
+    }
   }
 
   function renderCarts() {
@@ -1116,12 +1151,24 @@
     renderCart();
     renderCarts();
     if (tab === 'carts') $('foot').hidden = true;
+    noteSeen();
+  }
+
+  /** What the Cart tab lists as out of the cart has been seen after a moment. */
+  function noteSeen() {
+    clearTimeout(seenTimer);
+    if (tab !== 'cart') return;
+    const ids = Object.values(items)
+      .filter((item) => !item.seenAt && !(gameFilter() && item.game !== game) && item.status !== STATUS.IN_CART && item.status !== STATUS.IGNORED)
+      .map((item) => item.articleId);
+    if (ids.length) seenTimer = setTimeout(() => store.markSeen(ids), SEEN_MS);
   }
 
   async function load() {
     let thumbs;
     let psa;
-    [items, favorites, job, carts, thumbs, meta, psa, check] = await Promise.all([
+    let settings;
+    [items, favorites, job, carts, thumbs, meta, psa, check, pruned, settings] = await Promise.all([
       store.getItems(),
       store.getFavorites(),
       store.getJob(),
@@ -1130,7 +1177,10 @@
       store.getMeta(),
       store.getPsa(),
       store.getCheck(),
+      store.getPruned(),
+      store.getSettings(),
     ]);
+    leaveDays = settings.keepReadDays || store.IGNORED_KEEP_DAYS;
     ui.setThumbs(thumbs);
     ui.setPsa(psa.cards);
     // "Opening Cardmarket…" only while that job waits to be picked up.

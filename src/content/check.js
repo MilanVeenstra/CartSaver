@@ -13,8 +13,10 @@
  * (no other pages, the search took), or the product page when it lists every
  * offer like it (no "Show more results"). Anything less sure (only the first
  * 50 offers, a page that did not load) changes nothing.
- * Requests are spaced like a refill; a Cloudflare check or a rate limit stops
- * the round. Progress and the outcome live in cmcs.check, so the popup and
+ * Requests are spaced like a refill, and a page is only asked for once per
+ * round. When Cloudflare wants to know whether you are human, you answer that
+ * in a window (see human.js) and the round goes on; a rate limit stops it. The
+ * next round starts with what was not looked at yet. Progress and the outcome live in cmcs.check, so the popup and
  * every panel show the same.
  */
 (function (root) {
@@ -23,8 +25,6 @@
   const CMCS = (root.CMCS = root.CMCS || {});
   const { cm, store, t } = CMCS;
 
-  /** At most this many articles per round (two page requests each, at most). */
-  const MAX_PER_ROUND = 30;
   /** A "pending" round (asked for from the popup, no Cardmarket tab open yet) is picked up this long. */
   const PENDING_TTL_MS = 5 * 60 * 1000;
   /** A round that says "running" but did not move for this long lost its tab. */
@@ -32,10 +32,14 @@
   const JITTER_MS = 400;
   /** A seller's stock page with this many rows may well go on on a next page. */
   const FULL_PAGE = 20;
+  /** At most this many pages of one seller's stock (searched for the name). */
+  const MAX_STOCK_PAGES = 5;
   /** A product page shows this many offers, then "Show more results". */
   const PRODUCT_PAGE = 50;
 
-  /** A live round writes at least this often (one article: two pages and a pause). */
+  /** A round says it is alive this often, also while a page takes long or you answer Cloudflare. */
+  const HEARTBEAT_MS = 10 * 1000;
+  /** Quiet for this long: look whether its tab is still there. */
   const QUIET_MS = 30 * 1000;
 
   let running = false;
@@ -46,7 +50,7 @@
   const isStale = (check) => Boolean(check && (check.state === 'running' || check.state === 'pending') && Date.now() - (check.heartbeatAt || check.at || 0) > STALE_MS);
   const isActive = (check) => Boolean(check && (check.state === 'running' || check.state === 'pending') && !isStale(check));
 
-  const targetsOf = (items, favorites) => store.checkTargets(items, favorites, MAX_PER_ROUND);
+  const targetsOf = (items, favorites, scope = null) => store.checkTargets(items, favorites, Infinity, scope);
 
   const rowsOf = (doc, baseUrl) => [...doc.querySelectorAll(cm.OFFER_ROWS)].map((row) => cm.parseOfferRow(row, { baseUrl })).filter(Boolean);
 
@@ -68,22 +72,60 @@
     }
   };
 
+  /** The next page of a list, when this page links to it. */
+  function nextPage(doc, url, page) {
+    for (const link of doc.querySelectorAll('a[href*="site="]')) {
+      try {
+        const next = new URL(link.getAttribute('href'), url);
+        if (Number(next.searchParams.get('site')) === page + 1 && samePath(next.href, url)) return true;
+      } catch {
+        // Not a link after all.
+      }
+    }
+    return false;
+  }
+
   /**
-   * The seller's stock, searched for the article's name. `complete` when the
-   * page plainly is that whole stock: still the seller's page (not sent on
-   * elsewhere), its offers table there, every row the searched name (so the
-   * search took), and no sign of a next page. Then "not there" means sold.
+   * An empty search only means something when it was a fair one: the kind of
+   * product is known, and the name has no addition like "(V.1)" that
+   * Cardmarket's search may not know.
    */
-  async function stockPage(url, article) {
-    const { doc, url: finalUrl } = await cm.fetchDocument(url);
-    const offers = rowsOf(doc, finalUrl);
-    const offer = offers.find((o) => o.articleId === article.articleId);
-    if (offer) return { offer };
+  const searchable = (article) => Boolean(cm.productCategory(article)) && !/[()[\]]/.test(article.name || '');
+
+  /** The page says it searched for this name: its search field still holds it. */
+  function searchedFor(doc, name) {
+    const field = doc.querySelector('input[name="name"]');
+    return Boolean(field && name && plain(field.value) === name);
+  }
+
+  /**
+   * The seller's stock, searched for the article's name (all pages of it, up
+   * to a few). `complete` when that plainly is the whole stock: still the
+   * seller's page (not sent on elsewhere), every row the searched name (so the
+   * search took), and no sign of more. Then "not there" means sold. No rows at
+   * all counts too, when the page still says what it searched for.
+   */
+  async function stockPage(url, article, load) {
     const name = plain(article.name);
-    const searched = Boolean(name) && !name.startsWith('#') && offers.length > 0 && offers.every((o) => plain(o.name).includes(name));
-    const paged = offers.length >= FULL_PAGE || Boolean(doc.querySelector('.pagination, a[href*="site="], [data-page]'));
-    const table = Boolean(doc.querySelector('#UserOffersTable, .article-table'));
-    return { complete: samePath(url, finalUrl) && table && searched && !paged };
+    const seen = new Set();
+    for (let page = 1; page <= MAX_STOCK_PAGES; page += 1) {
+      const target = new URL(url);
+      if (page > 1) target.searchParams.set('site', String(page));
+      const { doc, url: finalUrl } = await load(target.href);
+      const offers = rowsOf(doc, finalUrl);
+      const offer = offers.find((o) => o.articleId === article.articleId);
+      if (offer) return { offer };
+      if (!name || name.startsWith('#') || !samePath(url, finalUrl)) return {};
+      if (!offers.length) return { complete: page === 1 && searchable(article) && searchedFor(doc, name) };
+      const table = Boolean(doc.querySelector('#UserOffersTable, .article-table'));
+      const fresh = offers.some((o) => !seen.has(o.articleId));
+      if (!table || !fresh || !offers.every((o) => plain(o.name).includes(name))) return {};
+      offers.forEach((o) => seen.add(o.articleId));
+      if (nextPage(doc, finalUrl, page)) continue;
+      // The last page. A first page that looks full, or has page numbers without a link we know: not sure.
+      return { complete: page > 1 || (offers.length < FULL_PAGE && !doc.querySelector('.pagination, a[href*="site="], [data-page]')) };
+    }
+    return {};
   }
 
   /**
@@ -91,8 +133,8 @@
    * product page with its offers table (so an empty one means: none for sale);
    * `whole` when it lists every such offer (no "Show more results").
    */
-  async function productPage(url) {
-    const { doc, url: finalUrl } = await cm.fetchDocument(url);
+  async function productPage(url, load) {
+    const { doc, url: finalUrl } = await load(url);
     const offers = rowsOf(doc, finalUrl);
     const real = samePath(url, finalUrl) && (offers.length > 0 || Boolean(doc.querySelector('.article-table, .table-body')));
     const more = Boolean(doc.querySelector('#loadMore, #loadMoreButton, [data-ajax-action="Product_LoadMoreArticles"]'));
@@ -105,12 +147,12 @@
    * Where is this offer now? `{ offer }` when found; `{ gone: true }` when a
    * page that would show it plainly does not; `{}` when that cannot be said.
    */
-  async function locate(article, pause) {
+  async function locate(article, load, products) {
     let sellerSaysGone = false;
     const sellerUrl = cm.sellerSearchUrl(article);
     if (sellerUrl) {
       try {
-        const stock = await stockPage(sellerUrl, article);
+        const stock = await stockPage(sellerUrl, article, load);
         if (stock.offer) return { offer: stock.offer };
         sellerSaysGone = stock.complete;
       } catch (err) {
@@ -119,10 +161,10 @@
     }
     const productUrl = cm.alternativesUrl(article);
     if (!productUrl) return sellerSaysGone ? { gone: true } : {};
-    if (sellerUrl) await pause();
     let product;
     try {
-      product = await productPage(productUrl);
+      product = products.get(productUrl) || (await productPage(productUrl, load));
+      products.set(productUrl, product);
     } catch (err) {
       if (stopsRound(err)) throw err;
       return sellerSaysGone ? { gone: true } : {};
@@ -153,7 +195,7 @@
           if (!current) return undefined;
           const next = { ...current, ...prices, lastCheck, comment: seen.comment || current.comment || null };
           // Sold before, for sale again: it can go back.
-          if (back && current.status === store.STATUS.UNAVAILABLE) Object.assign(next, { status: store.STATUS.MISSING, lastAttempt: null });
+          if (back && current.status === store.STATUS.UNAVAILABLE) Object.assign(next, { status: store.STATUS.MISSING, lastAttempt: null, seenAt: null });
           return { ...items, [id]: next };
         });
         // The same article starred: the favourites tab says the same, with the price in its own history.
@@ -192,42 +234,66 @@
     return { unsure: 1 };
   }
 
-  async function run({ fromPending = false } = {}) {
+  async function run({ fromPending = false, scope = null } = {}) {
     if (fromPending) {
       // Stopped (or taken by another tab) while it waited for this one.
       const waiting = await store.getCheck();
       if (!waiting || waiting.state !== 'pending' || waiting.cancel) return;
+      scope = waiting.scope || null;
     }
     const [items, favorites, settings] = await Promise.all([store.getItems(), store.getFavorites(), store.getSettings()]);
-    const targets = targetsOf(items, favorites);
+    const targets = targetsOf(items, favorites, scope);
     const counts = { checked: 0, forSale: 0, gone: 0, back: 0, up: 0, unsure: 0 };
     const started = Date.now();
-    await store.setCheck({ state: 'running', at: started, heartbeatAt: started, total: targets.length, done: 0, current: null, counts, incognito: incognito() });
+    await store.setCheck({ state: 'running', at: started, heartbeatAt: started, total: targets.length, done: 0, current: null, counts, scope, incognito: incognito() });
     // Only this round's own record: one that was ended elsewhere (or replaced) stops it.
     const mine = (check) => Boolean(check && check.at === started && check.state === 'running');
-    const pause = () => sleep(settings.delayMs + Math.random() * JITTER_MS);
+    const patch = (changes) => store.updateCheck((check) => (mine(check) ? { ...check, heartbeatAt: Date.now(), ...changes } : undefined));
+    // Cloudflare's "are you human?": a window for you to answer it, then on we go.
+    const guard = CMCS.human
+      ? CMCS.human.guard({
+          cancelled: async () => {
+            const check = await store.getCheck();
+            return !mine(check) || Boolean(check.cancel);
+          },
+          onWait: (waiting) => patch({ waiting: waiting ? 'human' : null }),
+        })
+      : (url, send) => send();
+    /** A page of Cardmarket, with a pause before each. */
+    let asked = 0;
+    const load = async (url) => {
+      asked += 1;
+      if (asked > 1) await sleep(settings.delayMs + Math.random() * JITTER_MS);
+      return guard(url, () => cm.fetchDocument(url));
+    };
+    /** Product pages read in this round: articles of one card share theirs. */
+    const products = new Map();
+    const heartbeat = setInterval(() => patch({}), HEARTBEAT_MS);
     let outcome = { state: 'done' };
-    for (const [i, target] of targets.entries()) {
-      const now = await store.getCheck();
-      if (!mine(now)) return;
-      if (now.cancel) {
-        outcome = { state: 'cancelled' };
-        break;
+    try {
+      for (const [i, target] of targets.entries()) {
+        const now = await store.getCheck();
+        if (!mine(now)) return;
+        if (now.cancel) {
+          outcome = { state: 'cancelled' };
+          break;
+        }
+        await patch({ current: target.article.name });
+        try {
+          const found = await locate(target.article, load, products);
+          const result = await apply(target, found, Date.now());
+          for (const [key, n] of Object.entries(result)) counts[key] += n;
+          counts.checked += 1;
+        } catch (err) {
+          outcome = { state: 'error', error: err.kind || 'network' };
+          break;
+        }
+        await patch({ done: i + 1, counts: { ...counts } });
       }
-      if (i) await pause();
-      await store.updateCheck((check) => (mine(check) ? { ...check, heartbeatAt: Date.now(), current: target.article.name } : undefined));
-      try {
-        const found = await locate(target.article, pause);
-        const result = await apply(target, found, Date.now());
-        for (const [key, n] of Object.entries(result)) counts[key] += n;
-        counts.checked += 1;
-      } catch (err) {
-        outcome = { state: 'error', error: err.kind || 'network' };
-        break;
-      }
-      await store.updateCheck((check) => (mine(check) ? { ...check, heartbeatAt: Date.now(), done: i + 1, counts: { ...counts } } : undefined));
+    } finally {
+      clearInterval(heartbeat);
     }
-    await store.updateCheck((check) => (mine(check) ? { ...check, ...outcome, current: null, counts: { ...counts }, finishedAt: Date.now(), heartbeatAt: Date.now() } : undefined));
+    await patch({ ...outcome, current: null, waiting: null, counts: { ...counts }, finishedAt: Date.now() });
   }
 
   /**
@@ -235,14 +301,14 @@
    * goes on; { ok: false, error } when one is already going ('checking') or a
    * refill is busy ('busy').
    */
-  async function start({ fromPending = false } = {}) {
+  async function start({ fromPending = false, scope = null } = {}) {
     if (running) return { ok: false, error: 'checking' };
     const [check, job] = await Promise.all([store.getCheck(), store.getJob()]);
     if (store.isJobActive(job)) return { ok: false, error: 'busy' };
     if (check && check.state === 'running' && !isStale(check)) return { ok: false, error: 'checking' };
     running = true;
     const go = () =>
-      run({ fromPending })
+      run({ fromPending, scope })
         .catch(async (err) => {
           console.warn('[Cart Saver] check:', err);
           await store.updateCheck((c) => ({ ...(c || {}), state: 'error', error: 'network', finishedAt: Date.now() }));
@@ -312,5 +378,5 @@
     await start({ fromPending: true });
   }
 
-  CMCS.check = { start, cancel, resumePending, reapDead, isRunning: () => running, isActive, isStale, targetsOf, MAX_PER_ROUND };
+  CMCS.check = { start, cancel, resumePending, reapDead, isRunning: () => running, isActive, isStale, targetsOf };
 })(globalThis);

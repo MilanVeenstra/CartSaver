@@ -259,6 +259,12 @@ export function createMockCardmarket() {
     addEndpoint: 'ShoppingCart_Add_AddArticlesFromUserOffers',
     /** answer adds with a Cloudflare challenge */
     challenge: false,
+    /** pages the extension asks for get Cloudflare's check (loading a page yourself works) */
+    challengeReads: false,
+    /** a seller's page does not say what it searched for */
+    sellerNoField: false,
+    /** says yes to several copies in one request, but puts in one */
+    oneCopyPerAdd: false,
     /** this many next page loads get Cloudflare's "Just a moment" page first */
     challengePages: 0,
     /** a seller's stock pages say there is a next page */
@@ -589,7 +595,7 @@ export function createMockCardmarket() {
       lang,
       game,
       title: seller,
-      body: `<h1>${esc(seller)}</h1><div id="UserOffersTable" class="table article-table table-striped"><div class="table-body">${offers
+      body: `<h1>${esc(seller)}</h1>${state.sellerNoField ? '' : `<form><input type="text" name="name" value="${esc(name || '')}"></form>`}<div id="UserOffersTable" class="table article-table table-striped"><div class="table-body">${offers
         .map((a) => offerRow(a, lang, { sellerPage: true }))
         .join('')}</div></div>${
         state.sellerPaged ? '<nav><ul class="pagination"><li class="page-item"><a class="page-link" href="?site=2">2</a></li></ul></nav>' : ''
@@ -639,7 +645,7 @@ export function createMockCardmarket() {
       if (state.stock.has(id) && (state.cart.get(id) || 0) + amount > state.stock.get(id)) {
         return { status: 200, contentType: 'text/xml', body: ajax(false, 'Not enough articles available.') };
       }
-      state.cart.set(id, (state.cart.get(id) || 0) + amount);
+      state.cart.set(id, (state.cart.get(id) || 0) + (state.oneCopyPerAdd ? 1 : amount));
     }
     return { status: 200, contentType: 'text/xml', body: ajax(true, 'The article was put in your shopping cart.') };
   }
@@ -653,8 +659,9 @@ export function createMockCardmarket() {
     state.requests.push({ method, path: url.pathname, body, at: Date.now() });
 
     if (url.pathname.startsWith('/cdn-cgi/')) return r.fulfill({ status: 200, contentType: 'application/javascript', body: '' });
-    if (state.challengePages > 0 && method === 'GET' && request.resourceType() === 'document') {
-      state.challengePages -= 1;
+    const loading = request.resourceType() === 'document';
+    if (method === 'GET' && ((loading && state.challengePages > 0) || (!loading && state.challengeReads))) {
+      if (loading) state.challengePages -= 1;
       return r.fulfill({
         status: 403,
         headers: { 'cf-mitigated': 'challenge' },

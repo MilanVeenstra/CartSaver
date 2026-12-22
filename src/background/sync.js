@@ -16,7 +16,13 @@
  * - A three-way merge: for every record the last version both sides agreed
  *   on is remembered (as a hash, in cmcs.sync). Changed here only → sent;
  *   changed elsewhere only → taken; gone on one side while unchanged on the
- *   other → removed on this side too. Changed on both → the newest wins.
+ *   other → removed on this side too. Changed on both → what each side changed
+ *   is kept (per field, from the values last agreed on, "vals"); for the same
+ *   field on both sides the newest wins. Whether an article is in the cart,
+ *   with how many copies, ignored or seen, goes together as one.
+ * - A change goes out a few seconds later, and what comes in is taken at once;
+ *   how fast Chrome itself carries it to the other browser is up to Chrome.
+ *   A round that failed is tried again after two minutes.
  * - That memory only counts for the synced copy it was made with: the copy
  *   carries an id ("_e"), and every browser leaves a mark of its own last
  *   write in it ("_w.<install>"). When the id is another one, or this
@@ -38,12 +44,17 @@
   const STATE_KEY = 'cmcs.sync';
   /** The id of the synced copy: { id, at } (and { cleared, prev: [old ids] } after "Delete everything"). */
   const EPOCH_KEY = '_e';
-  /** "_w.<install>": { n, at }, a new n with every write of that browser. */
+  /** "_w.<install>": { n, at, os, v }, a new n with every write of that browser; os and version are for the settings page. */
   const MARK_PREFIX = '_w.';
   /** Marks of browsers that did not write for this long are cleared away… */
   const MARK_KEEP_MS = 180 * 24 * 60 * 60 * 1000;
   /** …so every browser that still runs renews its own at least this often. */
   const MARK_RENEW_MS = 30 * 24 * 60 * 60 * 1000;
+  /** A change here goes out after this long… */
+  const CHANGE_DELAY_MS = 4000;
+  /** …and at the latest after this long, also while more keeps changing. */
+  const MAX_WAIT_MS = 20 * 1000;
+  const RETRY_ALARM = 'cmcs.syncRetry';
   /** Stay under Chrome's 102,400 bytes and 512 items, with room to spare. */
   const BUDGET_BYTES = 92 * 1024;
   const MAX_RECORDS = 480;
@@ -61,15 +72,17 @@
     conditionLabel: 'cl', language: 'la', languageLabel: 'll', foil: 'fo', extras: 'x', comment: 'cm',
     seller: 's', sellerUrl: 'su', sellerId: 'si', status: 'st', missingReason: 'mr', missingSince: 'ms',
     ignoredAt: 'ig', viaFavorite: 'vf', firstSavedAt: 'fs', replaces: 'rp', favoritedAt: 'fa',
-    available: 'av', unavailable: 'un', unavailableMessage: 'um',
+    seenAt: 'sn', available: 'av', unavailable: 'un', unavailableMessage: 'um',
   };
   const LONG = Object.fromEntries(Object.entries(SHORT).map(([long, short]) => [short, long]));
 
   /** What travels of each kind of record. Everything else stays in this browser. */
   const ARTICLE = ['articleId', 'productId', 'game', 'lang', 'name', 'expansion', 'number', 'productUrl', 'imageUrl',
     'price', 'condition', 'conditionLabel', 'language', 'languageLabel', 'foil', 'extras', 'comment', 'seller', 'sellerUrl', 'sellerId'];
-  const ITEM_FIELDS = [...ARTICLE, 'amount', 'wantedAmount', 'status', 'missingReason', 'missingSince', 'ignoredAt', 'viaFavorite', 'firstSavedAt', 'replaces'];
+  const ITEM_FIELDS = [...ARTICLE, 'amount', 'wantedAmount', 'status', 'missingReason', 'missingSince', 'ignoredAt', 'seenAt', 'viaFavorite', 'firstSavedAt', 'replaces'];
   const FAVORITE_FIELDS = [...ARTICLE, 'available', 'favoritedAt', 'unavailable', 'unavailableMessage'];
+  /** What belongs together about a saved article: taken from one side as a whole. */
+  const STATUS_FIELDS = new Set(['status', 'missingReason', 'missingSince', 'ignoredAt', 'seenAt', 'amount', 'wantedAmount'].map((field) => SHORT[field]));
   const LIST_ITEM_FIELDS = [...ARTICLE, 'amount', 'wantedAmount'];
   /**
    * Settings that belong to one browser. The PokemonPriceTracker key is a
@@ -324,6 +337,35 @@
   }
 
   // ---------------------------------------------------------------------------
+  // Changed on both sides
+  // ---------------------------------------------------------------------------
+
+  /** When a saved article last changed hands in this browser: into the cart, out of it, seen, ignored, tried. */
+  const statusTime = (item) =>
+    Math.max(0, ...[item.lastSeenInCartAt, item.missingSince, item.ignoredAt, item.seenAt, item.lastAttempt && item.lastAttempt.at].map((at) => at || 0));
+
+  /**
+   * One record out of two that both changed since `base`: every field from the
+   * side that changed it; changed on both, from `theirs`. A saved article's
+   * status fields are one: from this side when `statusHere` says it is newer.
+   */
+  function combine(base, mine, theirs, statusHere) {
+    const out = {};
+    const same = (a, b) => canonical(a) === canonical(b);
+    const pick = (keys, preferMine) => {
+      const part = (record) => Object.fromEntries(keys.filter((key) => record[key] !== undefined).map((key) => [key, record[key]]));
+      const [b, m, t] = [part(base), part(mine), part(theirs)];
+      const useMine = same(t, b) || (!same(m, b) && preferMine);
+      Object.assign(out, useMine ? m : t);
+    };
+    const keys = new Set([...Object.keys(base), ...Object.keys(mine), ...Object.keys(theirs)]);
+    const status = statusHere === null ? [] : [...keys].filter((key) => STATUS_FIELDS.has(key));
+    if (status.length) pick(status, statusHere);
+    for (const key of keys) if (!status.includes(key)) pick([key], false);
+    return out;
+  }
+
+  // ---------------------------------------------------------------------------
   // One round
   // ---------------------------------------------------------------------------
 
@@ -360,6 +402,16 @@
       Boolean(epoch && state.epoch) && epoch.id !== state.epoch && Array.isArray(epoch.prev) && epoch.prev.includes(state.epoch) && !(state.dataAt > (epoch.at || 0));
     const trusted = sameCopy || wipedOurs;
     const base = trusted ? { ...state.base } : {};
+    const vals = trusted ? { ...state.vals } : {};
+    /** Both sides have (or will have) this. Lists are only ever taken whole: no need to remember them. */
+    const agree = (key, record) => {
+      base[key] = hash(record.json);
+      if (!key.startsWith('l.')) vals[key] = record.value;
+    };
+    const forget = (key) => {
+      delete base[key];
+      delete vals[key];
+    };
     // After a join this browser goes on under a new name: a copy of this
     // profile elsewhere (a restored backup, a moved profile) then has its own.
     const installId = trusted && state.id ? state.id : newId();
@@ -376,40 +428,51 @@
     };
     const pushes = [];
     const removals = [];
+    let incomplete = false;
 
     const keys = new Set([...local.keys(), ...remote.keys(), ...Object.keys(base)]);
     for (const key of keys) {
       const mine = local.get(key);
       const theirs = remote.get(key);
       const agreed = base[key];
-      if (theirs && theirs.incomplete) continue;
+      if (theirs && theirs.incomplete) {
+        incomplete = true;
+        continue;
+      }
       const mineHash = mine && hash(mine.json);
       const theirHash = theirs && hash(theirs.json);
       if (mine && theirs) {
-        if (mineHash === theirHash) base[key] = mineHash;
+        if (mineHash === theirHash) agree(key, mine);
         else {
           const changedHere = mineHash !== agreed;
           const changedThere = theirHash !== agreed;
-          if (changedThere && (!changedHere || theirs.u > (state.at || 0))) {
+          if (changedHere && changedThere && vals[key]) {
+            const item = key.startsWith('i.') ? items[key.slice(2)] : null;
+            const value = combine(vals[key], mine.value, theirs.value, item ? statusTime(item) > theirs.u : null);
+            const json = canonical(value);
+            if (json !== mine.json) take(key, value);
+            if (json !== theirs.json) pushes.push({ key, record: { ...mine, value, json }, existing: true });
+            else agree(key, theirs);
+          } else if (changedThere && (!changedHere || theirs.u > (state.at || 0))) {
             take(key, theirs.value);
-            base[key] = theirHash;
+            agree(key, theirs);
           } else pushes.push({ key, record: mine, existing: true });
         }
       } else if (mine) {
         // Gone there: removed elsewhere, unless it changed here since (then it goes back).
         if (agreed && mineHash === agreed) {
           if (key !== 's') take(key, null);
-          delete base[key];
+          forget(key);
         } else pushes.push({ key, record: mine, existing: false });
       } else if (theirs) {
         if (agreed && theirHash === agreed) {
           removals.push(key);
-          delete base[key];
+          forget(key);
         } else {
           take(key, theirs.value);
-          base[key] = theirHash;
+          agree(key, theirs);
         }
-      } else delete base[key];
+      } else forget(key);
     }
 
     // What fits: what is already synced keeps its place; new records by importance.
@@ -434,7 +497,7 @@
       bytes += grow;
       if (!existing) count += 1;
       Object.assign(toSet, entries);
-      base[key] = hash(record.json);
+      agree(key, record);
       // Parts a shorter version no longer needs.
       for (const k of Object.keys(all)) if (k.startsWith(`${key}~`) && !(k in entries)) removals.push(k);
     }
@@ -444,11 +507,12 @@
     // any case, so the next round knows the copy again; and once a month, so
     // a browser that only takes changes is not cleared away as gone.
     const sentData = Object.keys(toSet).some((key) => !key.startsWith('_')) || removeKeys.some((key) => !key.startsWith('_'));
-    const renew = !sameCopy || !(ownMark && ownMark.at > now - MARK_RENEW_MS);
+    const about = await aboutThisBrowser();
+    const renew = !sameCopy || !(ownMark && ownMark.at > now - MARK_RENEW_MS) || ownMark.os !== about.os || ownMark.v !== about.v;
     let writeMark = state.w || null;
     if (Object.keys(toSet).length || removeKeys.length || renew) {
       writeMark = newId();
-      toSet[markKey] = { n: writeMark, at: now };
+      toSet[markKey] = { n: writeMark, at: now, ...about };
       bytes += sizeOf({ [markKey]: toSet[markKey] });
       for (const [key, value] of Object.entries(all || {})) {
         if (key.startsWith(MARK_PREFIX) && key !== markKey && !(value && value.at > now - MARK_KEEP_MS)) removeKeys.push(key);
@@ -473,16 +537,29 @@
       skipped,
       bytes: Math.max(0, bytes),
       records: count,
+      // Every browser that takes part, with when it last wrote (the settings page lists them).
+      devices: Object.entries(all || {})
+        .filter(([key, value]) => key.startsWith(MARK_PREFIX) && key !== markKey && !(removeKeys.includes(key)) && value && value.at)
+        .map(([, value]) => ({ os: value.os || null, version: value.v || null, at: value.at }))
+        .sort((a, b) => b.at - a.at),
     };
+    // Not all of it arrived, or not all of it left: once more in a while.
+    if ((error || incomplete) && chrome.alarms) await chrome.alarms.create(RETRY_ALARM, { delayInMinutes: 2 });
     // When another browser last brought something (the settings page shows it: "never" points at a setup problem).
     status.lastReceivedAt = !error && status.received ? now : (state.status && state.status.lastReceivedAt) || null;
     // A failed write is tried again next round: only what went through counts as agreed.
     await chrome.storage.local.set({
       [STATE_KEY]: error
         ? { ...state, status }
-        : { id: installId, base, at: now, epoch: epochId, w: writeMark, dataAt: sentData ? now : state.dataAt || 0, status },
+        : { id: installId, base, vals, at: now, epoch: epochId, w: writeMark, dataAt: sentData ? now : state.dataAt || 0, status },
     });
     return status;
+  }
+
+  /** What this browser says about itself in its mark: its system and Cart Saver's version. */
+  async function aboutThisBrowser() {
+    const platform = chrome.runtime.getPlatformInfo ? await chrome.runtime.getPlatformInfo().catch(() => null) : null;
+    return { os: (platform && platform.os) || '?', v: chrome.runtime.getManifest().version || '?' };
   }
 
   function newId() {
@@ -511,11 +588,20 @@
   }
 
   let timer = null;
-  /** After a change: one round a little later, so a burst of changes is one write. */
-  function mergeSoon(delayMs = 10000) {
+  let waitingSince = 0;
+  /**
+   * After a change: one round a little later, so a burst of changes is one
+   * write. Changes that keep coming do not put it off for longer than MAX_WAIT_MS.
+   */
+  function mergeSoon(delayMs = CHANGE_DELAY_MS) {
+    const now = Date.now();
+    if (!timer) waitingSince = now;
     clearTimeout(timer);
-    timer = setTimeout(merge, delayMs);
+    timer = setTimeout(() => {
+      timer = null;
+      merge();
+    }, Math.max(0, Math.min(now + delayMs, waitingSince + MAX_WAIT_MS) - now));
   }
 
-  root.CMCS.sync = { merge, mergeSoon, pack, unpack, localRecords, remoteRecords, entriesFor, bytesOf, ITEM_FIELDS, FAVORITE_FIELDS, STATE_KEY, EPOCH_KEY };
+  root.CMCS.sync = { merge, mergeSoon, pack, unpack, localRecords, remoteRecords, entriesFor, bytesOf, combine, RETRY_ALARM, ITEM_FIELDS, FAVORITE_FIELDS, STATE_KEY, EPOCH_KEY };
 })(globalThis);

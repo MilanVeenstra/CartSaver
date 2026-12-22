@@ -36,12 +36,23 @@
             <span class="cmcs-muted" data-i18n="settingAutoTrackHelp"></span>
           </span>
         </label>
-        <label class="row">
-          <input type="checkbox" id="showReminder" />
+        <div class="row row--input row--static row--language">
           <span>
-            <strong data-i18n="settingReminder"></strong>
+            <strong id="reminderTitle" data-i18n="settingReminder"></strong>
             <span class="cmcs-muted" data-i18n="settingReminderHelp"></span>
           </span>
+          <div id="reminder" class="cmcs-seg cmcs-seg--large" role="group" aria-labelledby="reminderTitle">
+            <button type="button" data-reminder="small" data-i18n="reminderSmall"></button>
+            <button type="button" data-reminder="large" data-i18n="reminderLarge"></button>
+            <button type="button" data-reminder="off" data-i18n="reminderOff"></button>
+          </div>
+        </div>
+        <label class="row row--input">
+          <span>
+            <strong data-i18n="settingKeep"></strong>
+            <span class="cmcs-muted" data-i18n="settingKeepHelp"></span>
+          </span>
+          <select id="keepReadDays"></select>
         </label>
         <label class="row">
           <input type="checkbox" id="notify" />
@@ -111,6 +122,8 @@
             <span class="cmcs-muted sync-status" id="syncStatus" aria-live="polite"></span>
             <button type="button" class="cmcs-btn cmcs-btn--small cmcs-btn--ghost" id="syncNow" data-i18n="syncNow"></button>
           </div>
+          <ul class="psa-note sync-devices" id="syncDevices"></ul>
+          <p class="psa-note sync-hint" id="syncAlone" hidden></p>
           <span class="cmcs-muted psa-note" id="syncDiag"></span>
           <p class="psa-note sync-warn" id="syncWarn" hidden></p>
         </div>

@@ -38,7 +38,7 @@ function browser(synced) {
   const local = new Map([['cmcs.settings', { cloudSync: true }]]);
   const chrome = {
     storage: { local: area(local), sync: area(synced), session: area(new Map()), onChanged: { addListener() {} } },
-    runtime: { id: 'test', getManifest: () => ({}) },
+    runtime: { id: 'test', getManifest: () => ({ version: '1.7.0' }), getPlatformInfo: async () => ({ os: 'win' }) },
     i18n: { getMessage: () => '', getUILanguage: () => 'en' },
     permissions: { contains: async () => false },
   };
@@ -312,6 +312,78 @@ describe('two browsers on one account', () => {
     await a.merge();
     assert.deepEqual(await a.favorites(), ['1', '2']);
     assert.ok(copy.has('f.2') && copy.has('_e'));
+  });
+
+  describe('changed in both at once', () => {
+    const two = async () => {
+      const copy = new Map();
+      const [a, b] = [browser(copy), browser(copy)];
+      await a.save('1');
+      await a.merge();
+      await b.merge();
+      await a.merge();
+      const change = (x, patch) => x.store.updateItems((items) => ({ ...items, 1: { ...items[1], ...patch } }));
+      const item = async (x) => (await x.store.getItems())[1];
+      return { a, b, change, item };
+    };
+    const both = async ({ a, b, item }) => {
+      await a.merge();
+      await b.merge();
+      await a.merge();
+      const [x, y] = [await item(a), await item(b)];
+      for (const field of ['status', 'amount', 'wantedAmount', 'price', 'comment', 'seenAt', 'ignoredAt']) assert.deepEqual(x[field] ?? null, y[field] ?? null, field);
+      return x;
+    };
+
+    it('what each side changed is kept', async () => {
+      const t = await two();
+      await t.change(t.a, { price: 2 });
+      await t.change(t.b, { comment: 'mint' });
+      const item = await both(t);
+      assert.equal(item.price, 2);
+      assert.equal(item.comment, 'mint');
+    });
+
+    it('the newest wins for where the article is, also when it is the one that syncs later', async () => {
+      const t = await two();
+      const now = Date.now();
+      await t.change(t.a, { status: 'ignored', ignoredAt: now - 60000 });
+      await t.a.merge();
+      // In b it went back into the cart after that; b syncs last.
+      await t.change(t.b, { status: 'in_cart', amount: 4, wantedAmount: 4, lastSeenInCartAt: now + 60000 });
+      const item = await both(t);
+      assert.deepEqual([item.status, item.amount, item.ignoredAt ?? null], ['in_cart', 4, null]);
+    });
+
+    it('two different settings changed: both stay', async () => {
+      const t = await two();
+      await t.a.store.saveSettings({ reminder: 'off' });
+      await t.b.store.saveSettings({ keepReadDays: 3 });
+      await both(t);
+      for (const x of [t.a, t.b]) {
+        const settings = await x.store.getSettings();
+        assert.deepEqual([settings.reminder, settings.keepReadDays], ['off', 3]);
+      }
+    });
+
+    it('seen in one browser is seen in the other', async () => {
+      const t = await two();
+      await t.a.store.markSeen(['1'], 123);
+      assert.equal((await both(t)).seenAt, 123);
+    });
+  });
+
+  it('knows which other browsers take part', async () => {
+    const copy = new Map();
+    const [a, b] = [browser(copy), browser(copy)];
+    await a.save('1');
+    const alone = await a.merge();
+    assert.deepEqual(clone(alone.devices), []);
+    await b.merge();
+    const status = await a.merge();
+    assert.equal(status.devices.length, 1);
+    assert.equal(status.devices[0].os, 'win');
+    assert.equal(status.devices[0].version, '1.7.0');
   });
 
   it('settings follow you; the API key and the sync switch stay in their browser', async () => {

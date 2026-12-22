@@ -358,6 +358,17 @@
     return input && /^\d+$/.test(input.value || '') ? input.value : null;
   }
 
+  /** Copies in a cart row: its data-amount, or else what the amount cell says. */
+  function rowAmount(tr) {
+    const cell = tr.querySelector('td.amount, td[data-amount]');
+    const values = [tr.getAttribute('data-amount'), cell && cell.getAttribute('data-amount'), cell && clean(cell.textContent)];
+    for (const value of values) {
+      const n = parseInt(value, 10);
+      if (n > 0) return n;
+    }
+    return 1;
+  }
+
   function parseRow(tr, { baseUrl, fallbackGame, fallbackLang, sellerLink }) {
     const articleId = tr.getAttribute('data-article-id');
     const link =
@@ -403,7 +414,7 @@
       number: clean(tr.getAttribute('data-number')) || null,
       productUrl,
       imageUrl,
-      amount: parseInt(tr.getAttribute('data-amount'), 10) || 1,
+      amount: rowAmount(tr),
       price: price != null && price > 0 ? price : null,
       condition: conditionId,
       conditionLabel:
@@ -1138,6 +1149,7 @@
   }
 
   CMCS.cm = {
+    rowAmount,
     ORIGIN,
     LANGUAGES,
     CONDITIONS,
