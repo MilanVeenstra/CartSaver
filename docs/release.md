@@ -2,10 +2,8 @@
 
 Stand: 19 oktober 2026, versie **1.6.6**.
 
-**Status: pakket klaar, nog niet ingediend.** Het ontwikkelaarsaccount bestaat
-en de registratie is betaald. Er is nog niets geüpload of gepubliceerd.
-Uploaden, indienen en goedkeuren zijn drie aparte stappen. Elke stap zie je
-pas in het dashboard.
+**Status (22 december 2026): versie 1.6.9 staat live in de Chrome Web Store.**
+Nieuwe versies gaan vanzelf, zie §6a. De eerste die zo gaat is 1.7.0.
 
 ## 1. Wat jij nu doet
 
@@ -329,15 +327,12 @@ alleen Node en de officiële API van Google.
 
 ## 7. Deze versie
 
-- **Bestand:** `dist/cart-saver-1.6.6.zip` (28 bestanden, ~135 KB)
-- **SHA-256:** `fc0c61aa6295298dfd74ac33400b0406e70529da29c3324a8fbb70b9da7304d1`
-- **Testsuite:** 132 van 132 groen. De testbrowser kan het echte
-  cardmarket.com nooit bereiken (`OFFLINE_ARGS` in `tests/browser.mjs`), dus
-  de uitkomst is overal hetzelfde: lokaal, hier en in GitHub Actions.
-- **Exacte uploadmap** (`dist/extension/`) geladen in Chromium: mandje wordt
-  opgeslagen, paneel, popup en instellingen werken, NL/EN wisselt, de
-  optionele websites zijn niet toegestaan bij installeren, geen fouten.
-- **UI-audit** in het Nederlands en het Engels, licht en donker, smal
-  venster: geen fouten of waarschuwingen in de console. Gevonden en
-  opgelost: de knop "Nu ophalen" stak op een smal scherm buiten beeld,
-  "1 cards" werd "1 card", Engelse tijden zijn 24-uurs.
+- **1.7.0:** hogere aantallen van dezelfde kaart, een kleine melding die weet
+  wat je al zag, vanzelf opruimen, controleren zonder grens van 30, een
+  venster voor de controle van Cloudflare, en beter synchroniseren.
+- **Tests:** alles groen, lokaal en in GitHub Actions, tegen een nagebouwde
+  Cardmarket (de testbrowser kan het echte cardmarket.com nooit bereiken).
+- **Nog niet op de echte site geprobeerd:** de controle van Cloudflare in het
+  venster, en de zoekpagina van een verkoper zonder resultaten.
+- **Pakket:** `dist/cart-saver-1.7.0.zip`, gebouwd door de workflow en daarna
+  te vinden bij de GitHub-releases.
